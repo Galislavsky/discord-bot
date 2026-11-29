@@ -778,9 +778,10 @@ def posortuj(dane, klucz):
     return sorted(tylko_uzytkownicy(dane).items(), key=lambda x: x[1].get(klucz, 0), reverse=True)
 
 
-def dodaj_link_strony(embed, tekst="Pełny ranking online"):
+def dodaj_link_strony(embed, tekst="Pełny ranking online", sciezka="/ranking"):
     if STRONA:
-        embed.set_footer(text=f"{tekst}: {STRONA.removeprefix('https://').removeprefix('http://').rstrip('/')}")
+        domena = STRONA.removeprefix("https://").removeprefix("http://").rstrip("/")
+        embed.set_footer(text=f"{tekst}: {domena}{sciezka}")
     return embed
 
 
@@ -873,7 +874,7 @@ async def viptop(ctx):
     opis = "Osoba z pierwszego miejsca zdobędzie rangę VIP 1. dnia miesiąca!\n\n"
     for miejsce, (u_id, info) in enumerate(posortowani[:3], start=1):
         opis += f"{MEDALE[miejsce]} {nazwa_uzytkownika(ctx.guild, u_id)} - **{info.get('monthly_xp', 0)} pkt**\n"
-    await ctx.send(embed=dodaj_link_strony(discord.Embed(title="👑 Wyścig o VIP", description=opis, color=discord.Color.dark_theme()), "Ranking miesięczny online"))
+    await ctx.send(embed=dodaj_link_strony(discord.Embed(title="👑 Wyścig o VIP", description=opis, color=discord.Color.dark_theme()), "Ranking miesięczny online", "/ranking?typ=miesiac"))
 
 
 @bot.hybrid_command(description="Podium – top 3 w rankingu ogólnym")
