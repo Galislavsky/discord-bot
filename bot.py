@@ -52,6 +52,8 @@ ID_KANALU_OGLOSZEN = KANALY["ogloszenia"]
 ID_KANALU_JTC = KANALY["join_to_create"]
 ID_KATEGORII_TICKETOW = KANALY["kategoria_ticketow"]
 ID_KANALU_KOMEND = KANALY.get("komendy", 0)
+ID_LICZNIK_CZLONKOW = KANALY.get("licznik_czlonkow", 0)
+ID_LICZNIK_ONLINE = KANALY.get("licznik_online", 0)
 
 ID_ROLI_NOWY = ROLE["nowy_uzytkownik"]
 ID_ROLI_VIP = ROLE["vip"]
@@ -72,6 +74,10 @@ STATUSY = CFG.get("statusy", [])
 STRONA = CFG.get("strona", "")  # np. https://twoja-domena.pl – link do rankingu online
 PREFIKS_TICKETOW = CFG.get("prefiks_ticketow", "tickety")
 NAZWA_POKOJU = CFG.get("nazwa_pokoju", "🏠┃pokój {uzytkownik}")
+NAZWA_LICZNIKA_CZLONKOW = CFG.get("nazwa_licznika_czlonkow", "👥┃Członkowie: {liczba}")
+NAZWA_LICZNIKA_ONLINE = CFG.get("nazwa_licznika_online", "🟢┃Online: {liczba}")
+GRAFIKA_POWITALNA = CFG.get("grafika_powitalna", True)
+XP_URODZINY = CFG.get("xp_urodziny", 100)
 POWITANIA = CFG.get("powitania", [
     "Witaj {uzytkownik}! Rozgość się i czuj się jak u siebie.",
     "Cześć {uzytkownik}! Wpadaj na czat i przywitaj się z resztą.",
@@ -150,6 +156,60 @@ def dodaj_xp(dane, user_id, ile):
     return p["xp"]
 
 
+# ================= ODZNAKI =================
+
+# pole – licznik w profilu użytkownika, prog – wartość potrzebna do zdobycia
+ODZNAKI = [
+    {"id": "wiad_100", "emoji": "💬", "nazwa": "Gaduła", "opis": "Napisz 100 wiadomości", "pole": "wiadomosci", "prog": 100},
+    {"id": "wiad_1000", "emoji": "🗣️", "nazwa": "Dusza towarzystwa", "opis": "Napisz 1000 wiadomości", "pole": "wiadomosci", "prog": 1000},
+    {"id": "voice_10h", "emoji": "🎤", "nazwa": "Głos serwera", "opis": "Spędź 10 godzin na kanałach głosowych", "pole": "voice_min", "prog": 600},
+    {"id": "voice_100h", "emoji": "🎧", "nazwa": "Mieszkaniec voice'a", "opis": "Spędź 100 godzin na kanałach głosowych", "pole": "voice_min", "prog": 6000},
+    {"id": "daily_7", "emoji": "🔥", "nazwa": "Tydzień z rzędu", "opis": "Odbierz /daily 7 dni z rzędu", "pole": "max_seria", "prog": 7},
+    {"id": "daily_30", "emoji": "💎", "nazwa": "Miesiąc z rzędu", "opis": "Odbierz /daily 30 dni z rzędu", "pole": "max_seria", "prog": 30},
+    {"id": "xp_10k", "emoji": "⭐", "nazwa": "10 tysięcy XP", "opis": "Zdobądź 10 000 XP", "pole": "xp", "prog": 10000},
+    {"id": "xp_100k", "emoji": "🌟", "nazwa": "100 tysięcy XP", "opis": "Zdobądź 100 000 XP", "pole": "xp", "prog": 100000},
+    {"id": "gospodarz", "emoji": "🏠", "nazwa": "Gospodarz", "opis": "Stwórz 10 własnych pokoi głosowych", "pole": "pokoje", "prog": 10},
+    {"id": "dj", "emoji": "🎵", "nazwa": "DJ", "opis": "Puść 25 utworów przez bota", "pole": "utwory", "prog": 25},
+    {"id": "vip", "emoji": "👑", "nazwa": "Użytkownik miesiąca", "opis": "Wygraj miesięczny wyścig o VIP", "pole": "vip_razy", "prog": 1},
+    {"id": "solenizant", "emoji": "🎂", "nazwa": "Solenizant", "opis": "Ustaw swoje urodziny komendą /urodziny", "pole": "urodziny_ustawione", "prog": 1},
+]
+
+
+def przyznaj_odznaki(dane, user_id):
+    """Sprawdza progi i zapisuje nowe odznaki. Zwraca listę nowo zdobytych."""
+    p = profil_uzytkownika(dane, user_id)
+    zdobyte = p.setdefault("odznaki", {})
+    nowe = []
+    for o in ODZNAKI:
+        if o["id"] not in zdobyte and p.get(o["pole"], 0) >= o["prog"]:
+            zdobyte[o["id"]] = datetime.now(STREFA).date().isoformat()
+            nowe.append(o)
+    return nowe
+
+
+async def oglos_odznaki(user_id, nowe):
+    kanal = bot.get_channel(ID_KANALU_CZATU)
+    if not kanal or not nowe:
+        return
+    lista = "\n".join(f"{o['emoji']} **{o['nazwa']}** – {o['opis'].lower()}" for o in nowe)
+    embed = discord.Embed(
+        title="🏅 Nowa odznaka!" if len(nowe) == 1 else "🏅 Nowe odznaki!",
+        description=f"<@{user_id}> zdobywa:\n{lista}\n\nWszystkie odznaki: `/odznaki`",
+        color=discord.Color.gold(),
+    )
+    await kanal.send(embed=embed)
+
+
+def zaktualizuj_katalog_i_przyznaj_wstecz():
+    """Przy starcie: katalog odznak dla strony + ciche przyznanie odznak za to, co już ktoś osiągnął."""
+    dane = wczytaj_baze()
+    meta(dane)["odznaki_katalog"] = ODZNAKI
+    for uid, p in tylko_uzytkownicy(dane).items():
+        p.setdefault("max_seria", p.get("daily_streak", 0))
+        przyznaj_odznaki(dane, uid)
+    zapisz_baze(dane)
+
+
 def bez_xp(member):
     return any(rola.id in ROLE_BEZ_XP for rola in getattr(member, "roles", []))
 
@@ -210,8 +270,11 @@ async def on_ready():
         except discord.HTTPException as e:
             print(f"[Slash] Błąd synchronizacji: {e}")
     await posprzataj_pokoje_jtc()
+    zaktualizuj_katalog_i_przyznaj_wstecz()
+    await uzupelnij_historie_vip()
     for petla in (przypomnienie_bump, codzienny_mem, naliczaj_xp_voice, rotacja_statusu,
-                  rotacja_vip, sprawdz_twitch, sprawdz_youtube):
+                  rotacja_vip, sprawdz_twitch, sprawdz_youtube, zapisz_licznik_wiadomosci,
+                  urodziny_petla, liczniki_kanalow):
         if not petla.is_running():
             petla.start()
 
@@ -253,6 +316,7 @@ async def rotacja_statusu():
 async def naliczaj_xp_voice():
     dane = wczytaj_baze()
     zmiana = False
+    do_ogloszenia = []
     for guild in bot.guilds:
         for vc in guild.voice_channels:
             if guild.afk_channel and vc.id == guild.afk_channel.id:
@@ -264,10 +328,17 @@ async def naliczaj_xp_voice():
                 if v.self_mute or v.mute or v.self_deaf or v.deaf:
                     continue
                 xp = dodaj_xp(dane, member.id, XP_VOICE_NA_MINUTE)
+                p = profil_uzytkownika(dane, member.id)
+                p["voice_min"] = p.get("voice_min", 0) + 1
+                nowe = przyznaj_odznaki(dane, member.id)
+                if nowe:
+                    do_ogloszenia.append((member.id, nowe))
                 zmiana = True
                 bot.loop.create_task(sprawdz_range(member, xp))
     if zmiana:
         zapisz_baze(dane)
+    for uid, nowe in do_ogloszenia:
+        await oglos_odznaki(uid, nowe)
 
 
 @tasks.loop(minutes=60)
@@ -315,9 +386,36 @@ async def rotacja_vip():
                 )
                 await kanal.send(embed=embed)
 
+    if najlepszy_wynik > 0:
+        miesiac = (teraz.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+        m.setdefault("vip_historia", []).append({"miesiac": miesiac, "id": najlepszy_id, "pkt": najlepszy_wynik})
+        p = dane[najlepszy_id]
+        p["vip_razy"] = p.get("vip_razy", 0) + 1
+        nowe = przyznaj_odznaki(dane, najlepszy_id)
+    else:
+        nowe = []
     for k in uzytkownicy:
         dane[k]["monthly_xp"] = 0
     m["ostatni_reset"] = teraz.month
+    zapisz_baze(dane)
+    await oglos_odznaki(najlepszy_id, nowe)
+
+
+async def uzupelnij_historie_vip():
+    """Jednorazowo: jeśli nie ma historii VIP, zapisuje obecnego VIP-a jako zwycięzcę poprzedniego miesiąca."""
+    dane = wczytaj_baze()
+    m = meta(dane)
+    if "vip_historia" in m:
+        return
+    m["vip_historia"] = []
+    miesiac = (datetime.now(STREFA).replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    for guild in bot.guilds:
+        rola_vip = guild.get_role(ID_ROLI_VIP)
+        for member in (rola_vip.members if rola_vip else []):
+            m["vip_historia"].append({"miesiac": miesiac, "id": str(member.id), "pkt": None})
+            p = profil_uzytkownika(dane, member.id)
+            p["vip_razy"] = max(1, p.get("vip_razy", 0))
+            przyznaj_odznaki(dane, member.id)
     zapisz_baze(dane)
 
 
@@ -496,7 +594,11 @@ async def on_voice_state_update(member, before, after):
         )
         dane = wczytaj_baze()
         meta(dane).setdefault("jtc", []).append(nowy_kanal.id)
+        p = profil_uzytkownika(dane, member.id)
+        p["pokoje"] = p.get("pokoje", 0) + 1
+        nowe = przyznaj_odznaki(dane, member.id)
         zapisz_baze(dane)
+        await oglos_odznaki(member.id, nowe)
         try:
             await member.move_to(nowy_kanal)
         except discord.HTTPException:
@@ -524,7 +626,16 @@ async def on_member_join(member):
     kanal_powitan = bot.get_channel(ID_KANALU_POWITAN)
     if kanal_powitan:
         powitania = [p.format(uzytkownik=member.mention, serwer=NAZWA_SERWERA) for p in POWITANIA]
-        await kanal_powitan.send(random.choice(powitania))
+        plik = None
+        if GRAFIKA_POWITALNA:
+            try:
+                avatar_bytes = await member.display_avatar.replace(size=256, format="png").read()
+                obraz = await asyncio.to_thread(rysuj_powitanie, avatar_bytes, member.display_name,
+                                                member.guild.member_count, member.guild.name)
+                plik = discord.File(obraz, filename="powitanie.png")
+            except Exception as e:
+                print(f"[Powitanie] Błąd grafiki: {e}")
+        await kanal_powitan.send(random.choice(powitania), file=plik)
 
     await wyslij_log(embed_uzytkownika("📥 Nowy użytkownik", discord.Color.green(), member))
 
@@ -603,10 +714,34 @@ async def obsluz_reklame(message):
     await wyslij_log(embed)
 
 
+licznik_wiadomosci = {}  # user_id -> wiadomości od ostatniego zapisu
+
+
+@tasks.loop(minutes=2)
+async def zapisz_licznik_wiadomosci():
+    if not licznik_wiadomosci:
+        return
+    porcja = dict(licznik_wiadomosci)
+    licznik_wiadomosci.clear()
+    dane = wczytaj_baze()
+    do_ogloszenia = []
+    for uid, ile in porcja.items():
+        p = profil_uzytkownika(dane, uid)
+        p["wiadomosci"] = p.get("wiadomosci", 0) + ile
+        nowe = przyznaj_odznaki(dane, uid)
+        if nowe:
+            do_ogloszenia.append((uid, nowe))
+    zapisz_baze(dane)
+    for uid, nowe in do_ogloszenia:
+        await oglos_odznaki(uid, nowe)
+
+
 @bot.event
 async def on_message(message):
     if message.author.bot or not message.guild:
         return
+    if not bez_xp(message.author):
+        licznik_wiadomosci[message.author.id] = licznik_wiadomosci.get(message.author.id, 0) + 1
 
     if not bez_xp(message.author):
         dane = wczytaj_baze()
@@ -615,8 +750,10 @@ async def on_message(message):
         if teraz - p.get("last_msg", 0) >= COOLDOWN_XP_SEKUNDY:
             xp = dodaj_xp(dane, message.author.id, random.randint(*XP_WIADOMOSC))
             p["last_msg"] = teraz
+            nowe = przyznaj_odznaki(dane, message.author.id)
             zapisz_baze(dane)
             await sprawdz_range(message.author, xp)
+            await oglos_odznaki(message.author.id, nowe)
 
     if not message.author.guild_permissions.administrator:
         if any(link in message.content.lower() for link in ZAKAZANE_LINKI):
@@ -706,7 +843,7 @@ def skroc(draw, tekst, font, max_szer):
     return tekst + "…"
 
 
-def rysuj_karte(avatar_bytes, nazwa, ranga, xp, m_xp, prog_od, prog_do, miejsce, seria):
+def rysuj_karte(avatar_bytes, nazwa, ranga, xp, m_xp, prog_od, prog_do, miejsce, seria, odznaki=0):
     W, H = 934, 282
     akcent = KOLOR_KARTY
     szary = (181, 186, 193)
@@ -758,10 +895,43 @@ def rysuj_karte(avatar_bytes, nazwa, ranga, xp, m_xp, prog_od, prog_do, miejsce,
     d.text((prawa - d.textlength(napis_xp, font=f_mala), by - 32), napis_xp, font=f_mala, fill=(255, 255, 255))
 
     # Punkty miesięczne i seria daily
-    dol = f"W tym miesiącu: {m_xp:,} pkt".replace(",", " ")
+    czesci = [f"Miesiąc: {m_xp:,} pkt".replace(",", " ")]
     if seria:
-        dol += f"   |   Seria daily: {seria} dni"
-    d.text((x0, by + bh + 18), dol, font=f_mala, fill=szary)
+        czesci.append(f"Seria: {seria} dni")
+    czesci.append(f"Odznaki: {odznaki}/{len(ODZNAKI)}")
+    dol = " · ".join(czesci)
+    d.text((x0, by + bh + 18), skroc(d, dol, czcionka(20), prawa - x0), font=czcionka(20), fill=szary)
+
+    bufor = io.BytesIO()
+    img.save(bufor, "PNG")
+    bufor.seek(0)
+    return bufor
+
+
+def rysuj_powitanie(avatar_bytes, nazwa, numer, serwer):
+    W, H = 1000, 360
+    akcent = KOLOR_KARTY
+    img = Image.new("RGB", (W, H), (30, 31, 34))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((14, 14, W - 14, H - 14), radius=28, fill=(43, 45, 49))
+    d.rounded_rectangle((14, 14, 30, H - 14), radius=8, fill=akcent)  # pasek akcentu jak na karcie rangi
+
+    rozm = 200
+    ax, ay = 60, (H - rozm) // 2
+    d.ellipse((ax - 8, ay - 8, ax + rozm + 8, ay + rozm + 8), fill=akcent)
+    try:
+        avatar = ImageOps.fit(Image.open(io.BytesIO(avatar_bytes)).convert("RGBA"), (rozm, rozm))
+    except Exception:
+        avatar = Image.new("RGBA", (rozm, rozm), (*akcent, 255))
+    maska = Image.new("L", (rozm, rozm), 0)
+    ImageDraw.Draw(maska).ellipse((0, 0, rozm, rozm), fill=255)
+    img.paste(avatar, (ax, ay), maska)
+
+    x0 = ax + rozm + 50
+    d.text((x0, 88), "WITAJ NA SERWERZE", font=czcionka(28), fill=(181, 186, 193))
+    d.text((x0, 128), skroc(d, nazwa, czcionka(56), W - x0 - 60), font=czcionka(56), fill=(255, 255, 255))
+    d.text((x0, 208), skroc(d, serwer, czcionka(34), W - x0 - 60), font=czcionka(34), fill=akcent)
+    d.text((x0, 258), f"Jesteś {numer}. osobą na serwerze!", font=czcionka(26), fill=(181, 186, 193))
 
     bufor = io.BytesIO()
     img.save(bufor, "PNG")
@@ -819,7 +989,7 @@ async def profil(ctx, member: discord.Member = None):
         avatar_bytes = await member.display_avatar.replace(size=256, format="png").read()
         karta = await asyncio.to_thread(
             rysuj_karte, avatar_bytes, member.display_name, rola.name if rola else "Brak rangi",
-            xp, p.get("monthly_xp", 0), prog_od, prog_do, miejsce, seria,
+            xp, p.get("monthly_xp", 0), prog_od, prog_do, miejsce, seria, len(p.get("odznaki", {})),
         )
     tresc = f"🌐 Twój profil online: <{STRONA.rstrip('/')}/u/{member.id}>" if STRONA else None
     await ctx.send(content=tresc, file=discord.File(karta, filename="karta.png"))
@@ -850,6 +1020,8 @@ async def daily(ctx):
     xp = dodaj_xp(dane, ctx.author.id, nagroda)
     p["daily_streak"] = seria
     p["daily_last"] = dzis.isoformat()
+    p["max_seria"] = max(p.get("max_seria", 0), seria)
+    nowe = przyznaj_odznaki(dane, ctx.author.id)
     zapisz_baze(dane)
 
     opis = f"Zgarniasz **+{nagroda} XP**!\n🔥 Seria: **{seria}** {'dzień' if seria == 1 else 'dni'} z rzędu."
@@ -862,6 +1034,137 @@ async def daily(ctx):
 
     await ctx.send(embed=discord.Embed(title="🎁 Codzienny bonus", description=opis, color=discord.Color.gold()))
     await sprawdz_range(ctx.author, xp)
+    await oglos_odznaki(ctx.author.id, nowe)
+
+
+@bot.hybrid_command(description="Twoje odznaki i postęp do kolejnych")
+@app_commands.describe(member="Czyje odznaki pokazać (domyślnie Twoje)")
+async def odznaki(ctx, member: discord.Member = None):
+    member = member or ctx.author
+    p = wczytaj_baze().get(str(member.id), {})
+    zdobyte = p.get("odznaki", {})
+    linie_z, linie_b = [], []
+    for o in ODZNAKI:
+        if o["id"] in zdobyte:
+            d = datetime.fromisoformat(zdobyte[o["id"]]).strftime("%d.%m.%Y")
+            linie_z.append(f"{o['emoji']} **{o['nazwa']}** – {o['opis'].lower()} *(od {d})*")
+        else:
+            ile = min(p.get(o["pole"], 0), o["prog"])
+            postep = f" – {ile}/{o['prog']}" if o["prog"] > 1 else ""
+            linie_b.append(f"🔒 {o['nazwa']} – {o['opis'].lower()}{postep}")
+    embed = discord.Embed(title=f"🏅 Odznaki: {member.display_name} ({len(zdobyte)}/{len(ODZNAKI)})",
+                          color=discord.Color.gold())
+    embed.add_field(name="Zdobyte", value="\n".join(linie_z) or "*Jeszcze żadnej – do dzieła!*", inline=False)
+    if linie_b:
+        embed.add_field(name="Do zdobycia", value="\n".join(linie_b), inline=False)
+    if STRONA:
+        embed.set_footer(text=f"Profil online: {STRONA.removeprefix('https://').rstrip('/')}/u/{member.id}")
+    await ctx.send(embed=embed)
+
+
+def parsuj_urodziny(tekst):
+    """'15.03', '15.3' albo '15.03.2001' -> '03-15' (rok pomijamy). Zwraca None, gdy data jest błędna."""
+    try:
+        czesci = tekst.strip().replace("/", ".").replace("-", ".").split(".")
+        dzien, miesiac = int(czesci[0]), int(czesci[1])
+        datetime(2000, miesiac, dzien)  # rok przestępny – przepuszcza 29.02
+        return f"{miesiac:02d}-{dzien:02d}"
+    except (ValueError, IndexError):
+        return None
+
+
+@bot.hybrid_command(description="Ustaw swoje urodziny – w ten dzień dostaniesz życzenia i bonus XP")
+@app_commands.describe(data="Dzień i miesiąc, np. 15.03 (wpisz 'usun', żeby usunąć)")
+async def urodziny(ctx, data: str = None):
+    dane = wczytaj_baze()
+    p = profil_uzytkownika(dane, ctx.author.id)
+    if data is None:
+        if p.get("urodziny"):
+            m, d = p["urodziny"].split("-")
+            await ctx.send(f"🎂 Twoje urodziny: **{int(d)}.{m}**. Zmienisz je komendą `/urodziny 15.03`.", ephemeral=True)
+        else:
+            await ctx.send("🎂 Nie masz ustawionych urodzin. Wpisz np. `/urodziny 15.03`.", ephemeral=True)
+        return
+    if data.lower() in ("usun", "usuń", "-"):
+        p.pop("urodziny", None)
+        zapisz_baze(dane)
+        await ctx.send("🗑️ Usunięto Twoje urodziny.", ephemeral=True)
+        return
+    dzien = parsuj_urodziny(data)
+    if not dzien:
+        await ctx.send("⚠️ Nie rozumiem daty. Podaj dzień i miesiąc, np. `15.03`.", ephemeral=True)
+        return
+    p["urodziny"] = dzien
+    p["urodziny_ustawione"] = 1
+    nowe = przyznaj_odznaki(dane, ctx.author.id)
+    zapisz_baze(dane)
+    m, d = dzien.split("-")
+    await ctx.send(f"🎂 Zapisano! W dniu **{int(d)}.{m}** dostaniesz życzenia i **+{XP_URODZINY} XP**. "
+                   "Data (bez roku) będzie widoczna na stronie serwera.", ephemeral=True)
+    await oglos_odznaki(ctx.author.id, nowe)
+
+
+@tasks.loop(minutes=30)
+async def urodziny_petla():
+    """Raz dziennie po 9:00 składa życzenia solenizantom i daje bonus XP."""
+    teraz = datetime.now(STREFA)
+    if teraz.hour < 9:
+        return
+    dane = wczytaj_baze()
+    m = meta(dane)
+    dzis = teraz.date().isoformat()
+    if m.get("urodziny_dzien") == dzis:
+        return
+    m["urodziny_dzien"] = dzis
+    dzien = teraz.strftime("%m-%d")
+    przestepny = teraz.year % 4 == 0 and (teraz.year % 100 != 0 or teraz.year % 400 == 0)
+    solenizanci = []
+    for uid, p in tylko_uzytkownicy(dane).items():
+        u = p.get("urodziny")
+        if u == dzien or (u == "02-29" and dzien == "02-28" and not przestepny):
+            dodaj_xp(dane, uid, XP_URODZINY)
+            solenizanci.append(uid)
+    zapisz_baze(dane)
+
+    kanal = bot.get_channel(ID_KANALU_CZATU)
+    if kanal and solenizanci:
+        osoby = ", ".join(f"<@{u}>" for u in solenizanci)
+        embed = discord.Embed(
+            title="🎂 Wszystkiego najlepszego!",
+            description=f"Dziś urodziny {'ma' if len(solenizanci) == 1 else 'mają'} {osoby}! 🎉\n"
+                        f"Od serwera prezent: **+{XP_URODZINY} XP**. Sto lat! 🥳",
+            color=discord.Color.magenta(),
+        )
+        await kanal.send(content=osoby, embed=embed)
+
+
+@tasks.loop(minutes=10)
+async def liczniki_kanalow():
+    """Aktualizuje nazwy kanałów-liczników (Discord pozwala zmienić nazwę 2× na 10 minut)."""
+    if not (ID_LICZNIK_CZLONKOW or ID_LICZNIK_ONLINE):
+        return
+    for guild in bot.guilds:
+        try:
+            g = await bot.fetch_guild(guild.id, with_counts=True)
+        except discord.HTTPException:
+            continue
+        for kanal_id, wzor, liczba in ((ID_LICZNIK_CZLONKOW, NAZWA_LICZNIKA_CZLONKOW, g.approximate_member_count),
+                                       (ID_LICZNIK_ONLINE, NAZWA_LICZNIKA_ONLINE, g.approximate_presence_count)):
+            kanal = guild.get_channel(kanal_id) if kanal_id else None
+            if kanal and liczba is not None:
+                nazwa = wzor.format(liczba=liczba)
+                if kanal.name != nazwa:
+                    try:
+                        await kanal.edit(name=nazwa, reason="Licznik")
+                    except discord.HTTPException as e:
+                        print(f"[Licznik] {e}")
+
+
+@urodziny_petla.before_loop
+@liczniki_kanalow.before_loop
+@zapisz_licznik_wiadomosci.before_loop
+async def przed_nowymi_petlami():
+    await bot.wait_until_ready()
 
 
 @bot.hybrid_command(description="Liderzy rankingu miesięcznego – wyścig o VIP")
@@ -1296,6 +1599,13 @@ async def graj(ctx, *, zapytanie: str):
     kolejka = kolejki.setdefault(ctx.guild.id, [])
     kolejka.append(utwor)
 
+    dane = wczytaj_baze()
+    p = profil_uzytkownika(dane, ctx.author.id)
+    p["utwory"] = p.get("utwory", 0) + 1
+    nowe = przyznaj_odznaki(dane, ctx.author.id)
+    zapisz_baze(dane)
+    await oglos_odznaki(ctx.author.id, nowe)
+
     if vc.is_playing() or vc.is_paused() or ctx.guild.id in teraz_gra:
         await ctx.send(f"➕ Dodano do kolejki (**#{len(kolejka)}**): **{utwor.tytul}** [{format_czasu(utwor.czas)}]")
     else:
@@ -1412,6 +1722,8 @@ async def reg(ctx):
             f"👤 **{p}profil** – karta rangi: XP, ranga, miejsce w rankingu.\n"
             f"🎁 **{p}daily** – codzienny bonus XP, rosnący z serią.\n"
             f"👑 **{p}viptop** – liderzy bieżącego miesiąca.\n"
+            f"🏅 **{p}odznaki** – Twoje odznaki i postęp do kolejnych.\n"
+            f"🎂 **{p}urodziny 15.03** – ustaw urodziny, a dostaniesz życzenia i bonus XP.\n"
             f"🏆 **{p}top** i **{p}ranking** – ranking ogólny.\n"
             f"🎵 **{p}graj <tytuł/link>** – muzyka ({p}pomin, {p}pauza, {p}wznow, {p}kolejka, {p}glosnosc, {p}wyjdz).\n"
             "🎫 **Tickety** – kontakt z administracją przez kanał pomocy."

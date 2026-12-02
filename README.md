@@ -15,6 +15,12 @@ It combines a leveling system, moderation, tickets, music and automatic notifica
 - profile card rendered as an image (Pillow): avatar, rank, progress bar, leaderboard position
 - `!daily` bonus with a reward that grows with your streak
 - all-time and monthly leaderboards; on the 1st of each month the most active member gets the VIP role
+- 12 achievement badges (messages, voice time, daily streaks, XP, music, rooms, VIP…) announced on chat, with progress shown by `/odznaki`
+- birthdays: members set their date with `/urodziny`, and on that day the bot posts wishes and gives bonus XP
+
+**Server life**
+- welcome image generated for every new member (avatar, name, member number)
+- counter channels with the member count and the number of members online, refreshed automatically
 
 **Moderation and logs**
 - detection of invites to other servers, a warning system and an automatic timeout after 3 warnings
@@ -78,6 +84,8 @@ Member commands work both as `!command` and as Discord slash commands (`/command
 | `!daily` | Daily XP bonus |
 | `!top`, `!ranking` | All-time leaderboard |
 | `!viptop` | Monthly leaderboard |
+| `!odznaki [@user]` | Achievement badges and progress |
+| `!urodziny <DD.MM>` | Set your birthday (`!urodziny usun` removes it) |
 | `!graj <title/link>` | Play music |
 | `!pomin`, `!pauza`, `!wznow`, `!kolejka`, `!glosnosc <0-100>`, `!wyjdz` | Skip, pause, resume, queue, volume, leave |
 | `!dodaj @user` | Add someone to a ticket |

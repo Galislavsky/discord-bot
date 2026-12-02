@@ -12,7 +12,9 @@
         "ogloszenia": 0,
         "join_to_create": 0,
         "kategoria_ticketow": 0,
-        "komendy": 0
+        "komendy": 0,
+        "licznik_czlonkow": 0,
+        "licznik_online": 0
     },
     "role": {
         "nowy_uzytkownik": 0,
@@ -49,5 +51,9 @@
             "typ": "oglada",
             "tekst": "czat"
         }
-    ]
+    ],
+    "nazwa_licznika_czlonkow": "👥┃Członkowie: {liczba}",
+    "nazwa_licznika_online": "🟢┃Online: {liczba}",
+    "grafika_powitalna": true,
+    "xp_urodziny": 100
 }

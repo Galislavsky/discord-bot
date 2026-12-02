@@ -13,6 +13,12 @@ Wielofunkcyjny bot na Discorda napisany w Pythonie z użyciem [discord.py](https
 - karta profilu generowana jako obrazek (Pillow): avatar, ranga, pasek postępu, miejsce w rankingu
 - codzienny bonus `!daily` z rosnącą nagrodą za serię
 - ranking ogólny i miesięczny; 1. dnia miesiąca najaktywniejsza osoba dostaje rolę VIP
+- 12 odznak za osiągnięcia (wiadomości, czas na voice, serie daily, XP, muzyka, pokoje, VIP…) ogłaszanych na czacie, postęp pod `/odznaki`
+- urodziny: każdy ustawia datę przez `/urodziny`, a w ten dzień bot składa życzenia i daje bonus XP
+
+**Życie serwera**
+- grafika powitalna generowana dla każdej nowej osoby (awatar, nick, numer członka)
+- kanały-liczniki z liczbą członków i osób online, odświeżane automatycznie
 
 **Moderacja i logi**
 - wykrywanie zaproszeń na inne serwery, system ostrzeżeń i automatyczny timeout po 3 ostrzeżeniach
@@ -76,6 +82,8 @@ Komendy dla członków działają zarówno jako `!komenda`, jak i jako slash-kom
 | `!daily` | Codzienny bonus XP |
 | `!top`, `!ranking` | Ranking ogólny |
 | `!viptop` | Ranking miesięczny |
+| `!odznaki [@osoba]` | Odznaki i postęp do kolejnych |
+| `!urodziny <DD.MM>` | Ustaw urodziny (`!urodziny usun` usuwa) |
 | `!graj <tytuł/link>` | Odtwarzanie muzyki |
 | `!pomin`, `!pauza`, `!wznow`, `!kolejka`, `!glosnosc <0-100>`, `!wyjdz` | Sterowanie muzyką |
 | `!dodaj @osoba` | Dodanie osoby do ticketu |
