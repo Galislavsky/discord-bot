@@ -55,5 +55,7 @@
     "nazwa_licznika_czlonkow": "👥┃Członkowie: {liczba}",
     "nazwa_licznika_online": "🟢┃Online: {liczba}",
     "grafika_powitalna": true,
-    "xp_urodziny": 100
+    "xp_urodziny": 100,
+    "podsumowanie_tygodnia": true,
+    "port_api": 8765
 }

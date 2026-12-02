@@ -19,6 +19,10 @@ Wielofunkcyjny bot na Discorda napisany w Pythonie z użyciem [discord.py](https
 **Życie serwera**
 - grafika powitalna generowana dla każdej nowej osoby (awatar, nick, numer członka)
 - kanały-liczniki z liczbą członków i osób online, odświeżane automatycznie
+- podsumowanie tygodnia w niedzielę wieczorem: kto najwięcej pisał, kto najdłużej był na voice, kto zdobył najwięcej XP
+- `/ankieta` – ankiety z przyciskami i paskami wyników (głos można zmienić, autor zamyka ankietę)
+- `!rolepanel @rola …` – samodzielne branie ról przyciskami (role z uprawnieniami moderatora są odrzucane)
+- przyciski obsługiwane po `custom_id`, więc ankiety i panele ról działają też po restarcie
 
 **Moderacja i logi**
 - wykrywanie zaproszeń na inne serwery, system ostrzeżeń i automatyczny timeout po 3 ostrzeżeniach
@@ -84,6 +88,7 @@ Komendy dla członków działają zarówno jako `!komenda`, jak i jako slash-kom
 | `!viptop` | Ranking miesięczny |
 | `!odznaki [@osoba]` | Odznaki i postęp do kolejnych |
 | `!urodziny <DD.MM>` | Ustaw urodziny (`!urodziny usun` usuwa) |
+| `/ankieta` | Ankieta z przyciskami (moderatorzy) |
 | `!graj <tytuł/link>` | Odtwarzanie muzyki |
 | `!pomin`, `!pauza`, `!wznow`, `!kolejka`, `!glosnosc <0-100>`, `!wyjdz` | Sterowanie muzyką |
 | `!dodaj @osoba` | Dodanie osoby do ticketu |

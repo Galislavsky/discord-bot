@@ -21,6 +21,10 @@ It combines a leveling system, moderation, tickets, music and automatic notifica
 **Server life**
 - welcome image generated for every new member (avatar, name, member number)
 - counter channels with the member count and the number of members online, refreshed automatically
+- weekly summary on Sunday evening: top chatters, most time on voice, most XP gained
+- `/ankieta` – polls with buttons and live result bars (votes can be changed, the author can close the poll)
+- `!rolepanel @role …` – self-assignable roles with buttons (moderator-level roles are rejected)
+- buttons are handled by `custom_id`, so polls and role panels keep working after a restart
 
 **Moderation and logs**
 - detection of invites to other servers, a warning system and an automatic timeout after 3 warnings
@@ -41,6 +45,7 @@ It combines a leveling system, moderation, tickets, music and automatic notifica
 - new YouTube videos (RSS feed, no API key needed)
 - daily meme and `/bump` reminders
 - `!aktualizacja` – server update announcements with a ping for an opt-in role
+- local HTTP API (127.0.0.1 only, shared token) used by the web panel to change settings, post announcements and adjust XP – the bot stays the only process writing the database
 - links to an optional web leaderboard ([discord-panel](https://github.com/Galislavsky/discord-panel)) in `!top`, `!ranking` and `!profil`
 
 ## Tech stack
@@ -86,12 +91,13 @@ Member commands work both as `!command` and as Discord slash commands (`/command
 | `!viptop` | Monthly leaderboard |
 | `!odznaki [@user]` | Achievement badges and progress |
 | `!urodziny <DD.MM>` | Set your birthday (`!urodziny usun` removes it) |
+| `/ankieta` | Poll with buttons (moderators) |
 | `!graj <title/link>` | Play music |
 | `!pomin`, `!pauza`, `!wznow`, `!kolejka`, `!glosnosc <0-100>`, `!wyjdz` | Skip, pause, resume, queue, volume, leave |
 | `!dodaj @user` | Add someone to a ticket |
 | `!ping` | Bot latency |
 
-Admin commands: `!ticketpanel` (ticket panel), `!reg` (server rules), `!wyczysc <amount>` (purge messages), `!usunxp @user` (reset XP), `!nowyfilm <link>` / `!live <link>` (manual announcements), `!aktualizacja <text>` (update announcement), `!ustaw_bump` (reset bump timer).
+Admin commands: `!ticketpanel` (ticket panel), `!reg` (server rules), `!wyczysc <amount>` (purge messages), `!usunxp @user` (reset XP), `!nowyfilm <link>` / `!live <link>` (manual announcements), `!aktualizacja <text>` (update announcement), `!ustaw_bump` (reset bump timer), `!rolepanel @role …` (self-assignable roles panel).
 
 ## About
 

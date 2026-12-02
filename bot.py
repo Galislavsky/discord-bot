@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import aiohttp
+from aiohttp import web
 import discord
 import yt_dlp
 from discord import app_commands
@@ -78,6 +79,9 @@ NAZWA_LICZNIKA_CZLONKOW = CFG.get("nazwa_licznika_czlonkow", "👥┃Członkowie
 NAZWA_LICZNIKA_ONLINE = CFG.get("nazwa_licznika_online", "🟢┃Online: {liczba}")
 GRAFIKA_POWITALNA = CFG.get("grafika_powitalna", True)
 XP_URODZINY = CFG.get("xp_urodziny", 100)
+PODSUMOWANIE_TYGODNIA = CFG.get("podsumowanie_tygodnia", True)  # niedziela wieczorem na czacie
+PORT_API = CFG.get("port_api", 8765)  # lokalne API dla strony (tylko 127.0.0.1)
+TOKEN_API = os.getenv("PANEL_API_TOKEN", "")
 POWITANIA = CFG.get("powitania", [
     "Witaj {uzytkownik}! Rozgość się i czuj się jak u siebie.",
     "Cześć {uzytkownik}! Wpadaj na czat i przywitaj się z resztą.",
@@ -108,6 +112,7 @@ class Bot(commands.Bot):
         # Rejestracja widoków, żeby przyciski ticketów działały po restarcie
         self.add_view(PanelTicketow())
         self.add_view(ZamknijTicket())
+        await uruchom_api()
 
     async def on_ready_sync(self):
         """Rejestruje slash-komendy na serwerach bota (natychmiast, bez czekania na globalną propagację)."""
@@ -274,7 +279,7 @@ async def on_ready():
     await uzupelnij_historie_vip()
     for petla in (przypomnienie_bump, codzienny_mem, naliczaj_xp_voice, rotacja_statusu,
                   rotacja_vip, sprawdz_twitch, sprawdz_youtube, zapisz_licznik_wiadomosci,
-                  urodziny_petla, liczniki_kanalow):
+                  urodziny_petla, liczniki_kanalow, podsumowanie_tygodnia):
         if not petla.is_running():
             petla.start()
 
@@ -945,7 +950,9 @@ MEDALE = {1: "🥇", 2: "🥈", 3: "🥉"}
 
 
 def posortuj(dane, klucz):
-    return sorted(tylko_uzytkownicy(dane).items(), key=lambda x: x[1].get(klucz, 0), reverse=True)
+    """Ranking bez osób, które ukryły się w ustawieniach na stronie."""
+    return sorted(((k, v) for k, v in tylko_uzytkownicy(dane).items() if not v.get("ukryty")),
+                  key=lambda x: x[1].get(klucz, 0), reverse=True)
 
 
 def dodaj_link_strony(embed, tekst="Pełny ranking online", sciezka="/ranking"):
@@ -1684,20 +1691,332 @@ async def glosnosc_cmd(ctx, procent: app_commands.Range[int, 0, 100]):
 
 # ================= AKTUALIZACJE =================
 
+async def wyslij_aktualizacje(tresc, autor, zapasowy=None):
+    kanal = kanal_ogloszen(zapasowy)
+    if kanal is None:
+        return None
+    embed = discord.Embed(title="🆕 Aktualizacja", description=tresc[:4000], color=discord.Color.blurple(),
+                          timestamp=discord.utils.utcnow())
+    embed.set_footer(text=f"Ogłosił(a): {autor}")
+    ping = f"<@&{ID_ROLI_AKTUALIZACJE}>" if ID_ROLI_AKTUALIZACJE else None
+    await kanal.send(content=ping, embed=embed,
+                     allowed_mentions=discord.AllowedMentions(roles=True, everyone=False, users=False))
+    return kanal
+
+
 @bot.command()
 @commands.has_permissions(administrator=True)
 async def aktualizacja(ctx, *, tresc: str):
     """Ogłasza aktualizację serwera/bota na kanale ogłoszeń i pinguje rolę Aktualizacje."""
     await ctx.message.delete()
-    kanal = kanal_ogloszen(ctx.channel)
-    embed = discord.Embed(title="🆕 Aktualizacja", description=tresc, color=discord.Color.blurple(),
-                          timestamp=discord.utils.utcnow())
-    embed.set_footer(text=f"Ogłosił(a): {ctx.author.display_name}")
-    ping = f"<@&{ID_ROLI_AKTUALIZACJE}>" if ID_ROLI_AKTUALIZACJE else None
-    await kanal.send(content=ping, embed=embed,
-                     allowed_mentions=discord.AllowedMentions(roles=True, everyone=False, users=False))
-    if kanal != ctx.channel:
+    kanal = await wyslij_aktualizacje(tresc, ctx.author.display_name, ctx.channel)
+    if kanal and kanal != ctx.channel:
         await ctx.send(f"✅ Ogłoszono na {kanal.mention}", delete_after=5)
+
+
+
+# ================= PODSUMOWANIE TYGODNIA =================
+
+def stan_tygodnia(dane):
+    """Zdjęcie liczników wszystkich osób – od niego liczymy, co wydarzyło się w tygodniu."""
+    return {uid: [p.get("wiadomosci", 0), p.get("voice_min", 0), p.get("xp", 0)]
+            for uid, p in tylko_uzytkownicy(dane).items()}
+
+
+@tasks.loop(minutes=30)
+async def podsumowanie_tygodnia():
+    """W niedzielę po 20:00 wrzuca na czat podsumowanie tygodnia."""
+    if not PODSUMOWANIE_TYGODNIA:
+        return
+    teraz = datetime.now(STREFA)
+    dane = wczytaj_baze()
+    m = meta(dane)
+    if "tydzien_stan" not in m:  # pierwsze uruchomienie – zaczynamy liczyć od teraz
+        m["tydzien_stan"] = {"od": teraz.date().isoformat(), "u": stan_tygodnia(dane)}
+        zapisz_baze(dane)
+        return
+    tydzien = f"{teraz.isocalendar().year}-W{teraz.isocalendar().week:02d}"
+    if teraz.weekday() != 6 or teraz.hour < 20 or m.get("tydzien_podsumowany") == tydzien:
+        return
+
+    stary = m["tydzien_stan"]
+    od = stary.get("od", "")
+    roznice = []
+    for uid, (w, v, x) in stan_tygodnia(dane).items():
+        pw, pv, px = stary["u"].get(uid, [0, 0, 0])
+        if not dane[uid].get("ukryty"):
+            roznice.append((uid, w - pw, v - pv, x - px))
+    nowe_odznaki = sum(1 for p in tylko_uzytkownicy(dane).values()
+                       for data in p.get("odznaki", {}).values() if data >= od)
+
+    def top3(idx, jednostka):
+        lista = sorted((r for r in roznice if r[idx] > 0), key=lambda r: r[idx], reverse=True)[:3]
+        if not lista:
+            return "—"
+        return "\n".join(f"{MEDALE[i]} <@{r[0]}> – **{jednostka(r[idx])}**" for i, r in enumerate(lista, 1))
+
+    aktywni = sum(1 for r in roznice if r[3] > 0)
+    embed = discord.Embed(
+        title="📅 Podsumowanie tygodnia",
+        description=f"Aktywnych osób: **{aktywni}** · łącznie **{sum(max(r[3], 0) for r in roznice):,} XP**"
+                    .replace(",", " ")
+                    + (f" · nowych odznak: **{nowe_odznaki}**" if nowe_odznaki else ""),
+        color=discord.Color.teal(),
+    )
+    embed.add_field(name="💬 Najwięcej wiadomości", value=top3(1, lambda n: f"{n} wiad."), inline=False)
+    embed.add_field(name="🎤 Najdłużej na voice", value=top3(2, lambda n: f"{n // 60} h {n % 60} min"), inline=False)
+    embed.add_field(name="⭐ Najwięcej XP", value=top3(3, lambda n: f"{n} XP"), inline=False)
+    dodaj_link_strony(embed, "Ranking online", "/ranking")
+
+    m["tydzien_podsumowany"] = tydzien
+    m["tydzien_stan"] = {"od": teraz.date().isoformat(), "u": stan_tygodnia(dane)}
+    zapisz_baze(dane)
+    kanal = bot.get_channel(ID_KANALU_CZATU)
+    if kanal and aktywni:
+        await kanal.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+
+
+@podsumowanie_tygodnia.before_loop
+async def przed_podsumowaniem():
+    await bot.wait_until_ready()
+
+
+# ================= ANKIETY I ROLE Z PRZYCISKÓW =================
+# Przyciski obsługujemy w on_interaction po custom_id, więc działają też po restarcie bota.
+
+LITERY = ["🇦", "🇧", "🇨", "🇩", "🇪"]
+
+
+def embed_ankiety(a):
+    glosy = list(a["glosy"].values())
+    razem = len(glosy)
+    linie = []
+    for i, opcja in enumerate(a["opcje"]):
+        ile = glosy.count(i)
+        procent = round(ile * 100 / razem) if razem else 0
+        pasek = "█" * round(procent / 10) + "░" * (10 - round(procent / 10))
+        linie.append(f"{LITERY[i]} **{opcja}**\n`{pasek}` {procent}% ({ile})")
+    embed = discord.Embed(title=f"📊 {a['pytanie']}", description="\n\n".join(linie),
+                          color=discord.Color.dark_grey() if a.get("koniec") else discord.Color.blurple())
+    stopka = f"Głosów: {razem}" + (" · ankieta zakończona" if a.get("koniec") else " · możesz zmienić głos")
+    embed.set_footer(text=stopka)
+    return embed
+
+
+def przyciski_ankiety(a):
+    view = discord.ui.View(timeout=None)
+    for i, opcja in enumerate(a["opcje"]):
+        view.add_item(discord.ui.Button(label=opcja[:80], emoji=LITERY[i], custom_id=f"ankieta:{i}",
+                                        style=discord.ButtonStyle.secondary, disabled=bool(a.get("koniec"))))
+    if not a.get("koniec"):
+        view.add_item(discord.ui.Button(label="Zakończ", custom_id="ankieta:koniec", style=discord.ButtonStyle.danger))
+    return view
+
+
+@bot.hybrid_command(description="Utwórz ankietę z przyciskami (opcje oddziel średnikiem)")
+@commands.has_permissions(manage_messages=True)
+@app_commands.describe(pytanie="Pytanie", opcje="2–5 odpowiedzi oddzielonych średnikiem, np. Tak; Nie; Nie wiem")
+async def ankieta(ctx, pytanie: str, *, opcje: str):
+    lista = [o.strip() for o in opcje.split(";") if o.strip()]
+    if not 2 <= len(lista) <= 5:
+        await ctx.send("⚠️ Podaj od 2 do 5 odpowiedzi oddzielonych średnikiem, np. `Tak; Nie`.", ephemeral=True)
+        return
+    a = {"pytanie": pytanie[:200], "opcje": lista, "glosy": {}, "autor": ctx.author.id}
+    if ctx.interaction:
+        await ctx.send("✅ Ankieta utworzona.", ephemeral=True)
+    else:
+        try:
+            await ctx.message.delete()
+        except discord.HTTPException:
+            pass
+    wiad = await ctx.channel.send(embed=embed_ankiety(a), view=przyciski_ankiety(a))
+    dane = wczytaj_baze()
+    meta(dane).setdefault("ankiety", {})[str(wiad.id)] = a
+    zapisz_baze(dane)
+
+
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def rolepanel(ctx, *role: discord.Role):
+    """Panel z przyciskami do samodzielnego brania ról, np. !rolepanel @Gry @Muzyka."""
+    niebezpieczne = discord.Permissions(administrator=True, manage_guild=True, manage_roles=True,
+                                        manage_channels=True, manage_messages=True, ban_members=True,
+                                        kick_members=True, moderate_members=True, mention_everyone=True)
+    dozwolone = [r for r in role if not (r.permissions.value & niebezpieczne.value)
+                 and not r.managed and r < ctx.guild.me.top_role][:20]
+    if not dozwolone:
+        await ctx.send("⚠️ Oznacz role do wyboru, np. `!rolepanel @Gry @Muzyka` (bez ról z uprawnieniami "
+                       "moderatora i poniżej roli bota).", delete_after=10)
+        return
+    await ctx.message.delete()
+    view = discord.ui.View(timeout=None)
+    for r in dozwolone:
+        view.add_item(discord.ui.Button(label=r.name[:80], custom_id=f"rola:{r.id}", style=discord.ButtonStyle.secondary))
+    embed = discord.Embed(title="🎭 Wybierz swoje role",
+                          description="Kliknij przycisk, żeby dodać rolę. Kliknij jeszcze raz, żeby ją zdjąć.\n\n"
+                                      + "\n".join(f"• {r.mention}" for r in dozwolone),
+                          color=discord.Color.blurple())
+    await ctx.send(embed=embed, view=view)
+
+
+@bot.event
+async def on_interaction(interaction: discord.Interaction):
+    if interaction.type != discord.InteractionType.component:
+        return
+    cid = (interaction.data or {}).get("custom_id", "")
+    if cid.startswith("rola:"):
+        await klik_roli(interaction, int(cid.split(":")[1]))
+    elif cid.startswith("ankieta:"):
+        await klik_ankiety(interaction, cid.split(":")[1])
+
+
+async def klik_roli(interaction, rola_id):
+    rola = interaction.guild.get_role(rola_id) if interaction.guild else None
+    if rola is None:
+        await interaction.response.send_message("⚠️ Ta rola już nie istnieje.", ephemeral=True)
+        return
+    try:
+        if rola in interaction.user.roles:
+            await interaction.user.remove_roles(rola, reason="Panel ról")
+            tekst = f"➖ Zdjęto rolę {rola.mention}"
+        else:
+            await interaction.user.add_roles(rola, reason="Panel ról")
+            tekst = f"➕ Dodano rolę {rola.mention}"
+    except discord.Forbidden:
+        tekst = "⚠️ Bot nie ma uprawnień do tej roli."
+    await interaction.response.send_message(tekst, ephemeral=True)
+
+
+async def klik_ankiety(interaction, wybor):
+    dane = wczytaj_baze()
+    a = meta(dane).get("ankiety", {}).get(str(interaction.message.id))
+    if a is None or a.get("koniec"):
+        await interaction.response.send_message("Ta ankieta jest już zamknięta.", ephemeral=True)
+        return
+    if wybor == "koniec":
+        if interaction.user.id != a["autor"] and not interaction.user.guild_permissions.manage_messages:
+            await interaction.response.send_message("⛔ Zakończyć ankietę może tylko jej autor.", ephemeral=True)
+            return
+        a["koniec"] = True
+    else:
+        a["glosy"][str(interaction.user.id)] = int(wybor)
+    zapisz_baze(dane)
+    await interaction.response.edit_message(embed=embed_ankiety(a), view=przyciski_ankiety(a))
+
+
+# ================= LOKALNE API DLA STRONY =================
+# Strona (discord-panel) nie zapisuje bazy sama – prosi o to bota, żeby nie nadpisywać sobie nawzajem danych.
+# Nasłuch tylko na 127.0.0.1 i wymagany wspólny token z .env (PANEL_API_TOKEN).
+
+START_BOTA = time.time()
+
+
+def odpowiedz(dane=None, status=200):
+    return web.json_response(dane or {"ok": True}, status=status)
+
+
+@web.middleware
+async def autoryzacja_api(request, handler):
+    if not TOKEN_API or request.headers.get("X-Token") != TOKEN_API:
+        return odpowiedz({"blad": "brak dostępu"}, 403)
+    try:
+        return await handler(request)
+    except (KeyError, ValueError, TypeError) as e:
+        return odpowiedz({"blad": f"złe dane: {e}"}, 400)
+
+
+async def api_zdrowie(request):
+    return odpowiedz({"ok": bot.is_ready(), "ping_ms": round(bot.latency * 1000) if bot.is_ready() else None,
+                      "dziala_od": int(START_BOTA), "serwery": len(bot.guilds)})
+
+
+async def api_ustawienia(request):
+    d = await request.json()
+    uid = str(int(d["user_id"]))
+    dane = wczytaj_baze()
+    p = profil_uzytkownika(dane, uid)
+    nowe = []
+    if "urodziny" in d:
+        if d["urodziny"]:
+            dzien = parsuj_urodziny(d["urodziny"])
+            if not dzien:
+                return odpowiedz({"blad": "Nieprawidłowa data – podaj np. 15.03"}, 400)
+            p["urodziny"] = dzien
+            p["urodziny_ustawione"] = 1
+            nowe = przyznaj_odznaki(dane, uid)
+        else:
+            p.pop("urodziny", None)
+    if "ukryty" in d:
+        if d["ukryty"]:
+            p["ukryty"] = True
+        else:
+            p.pop("ukryty", None)
+    zapisz_baze(dane)
+    await oglos_odznaki(uid, nowe)
+    return odpowiedz()
+
+
+async def api_ogloszenie(request):
+    d = await request.json()
+    tresc = str(d["tresc"]).strip()
+    if not tresc:
+        return odpowiedz({"blad": "Pusta treść"}, 400)
+    kanal = await wyslij_aktualizacje(tresc, str(d.get("autor", "Administracja"))[:80])
+    if kanal is None:
+        return odpowiedz({"blad": "Nie znaleziono kanału ogłoszeń"}, 500)
+    return odpowiedz({"ok": True, "kanal": kanal.name})
+
+
+async def api_xp(request):
+    d = await request.json()
+    uid = str(int(d["user_id"]))
+    zmiana = int(d["zmiana"])
+    dane = wczytaj_baze()
+    p = profil_uzytkownika(dane, uid)
+    p["xp"] = max(0, p.get("xp", 0) + zmiana)
+    if d.get("miesieczne"):
+        p["monthly_xp"] = max(0, p.get("monthly_xp", 0) + zmiana)
+    nowe = przyznaj_odznaki(dane, uid)
+    zapisz_baze(dane)
+    for guild in bot.guilds:
+        member = guild.get_member(int(uid))
+        if member:
+            await sprawdz_range(member, p["xp"])
+    await oglos_odznaki(uid, nowe)
+    await wyslij_log(discord.Embed(title="🛠️ Korekta XP (panel www)", color=discord.Color.orange(),
+                                   description=f"<@{uid}>: **{zmiana:+} XP** → {p['xp']} XP\n"
+                                               f"Wykonał(a): {d.get('autor', '?')}"))
+    return odpowiedz({"ok": True, "xp": p["xp"]})
+
+
+async def api_ostrzezenia(request):
+    dane = wczytaj_baze()
+    if request.method == "POST":
+        d = await request.json()
+        meta(dane).setdefault("ostrzezenia", {}).pop(str(int(d["user_id"])), None)
+        zapisz_baze(dane)
+        return odpowiedz()
+    return odpowiedz({"ostrzezenia": {k: v for k, v in meta(dane).get("ostrzezenia", {}).items() if v}})
+
+
+async def uruchom_api():
+    if not TOKEN_API:
+        print("[API] Brak PANEL_API_TOKEN w .env – API dla strony wyłączone")
+        return
+    app = web.Application(middlewares=[autoryzacja_api])
+    app.router.add_get("/zdrowie", api_zdrowie)
+    app.router.add_post("/ustawienia", api_ustawienia)
+    app.router.add_post("/ogloszenie", api_ogloszenie)
+    app.router.add_post("/xp", api_xp)
+    app.router.add_get("/ostrzezenia", api_ostrzezenia)
+    app.router.add_post("/ostrzezenia", api_ostrzezenia)
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", PORT_API).start()
+        print(f"[API] Nasłuch na 127.0.0.1:{PORT_API}")
+    except OSError as e:
+        print(f"[API] Nie udało się uruchomić: {e}")
 
 
 # ================= REGULAMIN =================
@@ -1728,7 +2047,7 @@ async def reg(ctx):
             f"🎵 **{p}graj <tytuł/link>** – muzyka ({p}pomin, {p}pauza, {p}wznow, {p}kolejka, {p}glosnosc, {p}wyjdz).\n"
             "🎫 **Tickety** – kontakt z administracją przez kanał pomocy."
             + (f"\n🤖 Komend bota używaj na <#{ID_KANALU_KOMEND}>." if ID_KANALU_KOMEND else "")
-            + (f"\n🌐 **Ranking online:** {STRONA}" if STRONA else "")
+            + (f"\n🌐 **Strona serwera:** {STRONA} – ranking, profile, a po zalogowaniu przez Discord Twoje ustawienia" if STRONA else "")
         ),
         color=0x2B2D31,
     )
