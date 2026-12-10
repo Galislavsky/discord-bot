@@ -2,8 +2,19 @@
 
 # Discord Bot
 
+[![CI](https://github.com/Galislavsky/discord-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/Galislavsky/discord-bot/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![discord.py](https://img.shields.io/badge/discord.py-2.x-5865F2?logo=discord&logoColor=white)
+
 Wielofunkcyjny bot na Discorda napisany w Pythonie z użyciem [discord.py](https://github.com/Rapptz/discord.py).
 Łączy system poziomów, moderację, tickety, muzykę i automatyczne powiadomienia w jednym procesie.
+
+<p>
+  <img src="docs/powitanie.png" alt="Grafika powitalna" width="49%">
+  <img src="docs/karta-rangi.png" alt="Karta rangi" width="49%">
+</p>
+
+<sub>Grafika powitalna dla nowych osób i karta rangi z `/profil` – obie generowane w Pillow (dane przykładowe).</sub>
 
 ## Funkcje
 

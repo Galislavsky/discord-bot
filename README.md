@@ -2,10 +2,21 @@
 
 # Discord Bot
 
+[![CI](https://github.com/Galislavsky/discord-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/Galislavsky/discord-bot/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![discord.py](https://img.shields.io/badge/discord.py-2.x-5865F2?logo=discord&logoColor=white)
+
 A multi-purpose Discord bot written in Python with [discord.py](https://github.com/Rapptz/discord.py).
 It combines a leveling system, moderation, tickets, music and automatic notifications in a single process.
 
 > The bot's messages and commands are in Polish, since it runs on a Polish-speaking server.
+
+<p>
+  <img src="docs/powitanie.png" alt="Welcome image" width="49%">
+  <img src="docs/karta-rangi.png" alt="Rank card" width="49%">
+</p>
+
+<sub>Welcome image for new members and the `/profil` rank card – both generated with Pillow (demo data).</sub>
 
 ## Features
 

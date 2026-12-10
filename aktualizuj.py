@@ -29,7 +29,7 @@ os.chdir(KATALOG_BOTA)
 
 # Tych plików aktualizacja nigdy nie nadpisuje (dane, sekrety, konfiguracja serwera)
 CHRONIONE = {"config.json", ".env", "baza.json", "historia.json", "discord_cache.json", "monitor_stan.json"}
-POMIJANE_KATALOGI = ("venv/", ".venv/", "__pycache__/", ".git/", ".github/")
+POMIJANE_KATALOGI = ("venv/", ".venv/", "__pycache__/", ".git/", ".github/", "docs/")  # docs = zrzuty ekranu do README
 
 
 def wczytaj_env():
