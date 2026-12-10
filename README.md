@@ -26,6 +26,16 @@ It combines a leveling system, moderation, tickets, music and automatic notifica
 - `!rolepanel @role …` – self-assignable roles with buttons (moderator-level roles are rejected)
 - buttons are handled by `custom_id`, so polls and role panels keep working after a restart
 
+**Auto-moderation**
+- flood, repeated messages, mass mentions and CAPS LOCK are removed automatically
+- escalating timeouts within 24 h (5 min → 30 min → 2 h, configurable); moderators are exempt
+- `/wycisz`, `/odcisz`, `/kary` – manual timeouts and penalty history (also visible in the web admin panel)
+
+**Maintenance**
+- weekly zipped database backup sent to the server owner in a DM (`!kopia` sends one now) – a copy outside the VPS
+- `!wdroz` – pulls the latest code from GitHub (`aktualizuj.py`): syntax check, backup, restart via pm2, health check and automatic rollback; the result is posted on Discord
+- activity heatmap data (messages and voice minutes per hour, last 35 days) for the web panel
+
 **Moderation and logs**
 - detection of invites to other servers, a warning system and an automatic timeout after 3 warnings
 - logs for joins, leaves, bans, deleted and edited messages

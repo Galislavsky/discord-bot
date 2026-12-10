@@ -57,5 +57,29 @@
     "grafika_powitalna": true,
     "xp_urodziny": 100,
     "podsumowanie_tygodnia": true,
-    "port_api": 8765
+    "port_api": 8765,
+    "kopia_w_dm": true,
+    "automod": {
+        "wlaczony": true,
+        "flood_wiadomosci": 6,
+        "flood_sekundy": 8,
+        "powtorzenia": 3,
+        "powtorzenia_sekundy": 30,
+        "oznaczenia": 5,
+        "caps_min_liter": 15,
+        "caps_procent": 75,
+        "wyciszenia_min": [
+            5,
+            30,
+            120
+        ]
+    },
+    "aktualizacje": {
+        "repo_bota": "uzytkownik/discord-bot",
+        "repo_strony": "uzytkownik/discord-panel",
+        "katalog_strony": "../discord-panel",
+        "proces_bota": "PierwszyBot",
+        "proces_strony": "discord-panel",
+        "adres_strony": "http://127.0.0.1:8000"
+    }
 }

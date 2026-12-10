@@ -3,7 +3,12 @@ import io
 import json
 import os
 import random
+import re
+import subprocess
+import sys
 import time
+import zipfile
+from collections import defaultdict, deque
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -81,6 +86,16 @@ GRAFIKA_POWITALNA = CFG.get("grafika_powitalna", True)
 XP_URODZINY = CFG.get("xp_urodziny", 100)
 PODSUMOWANIE_TYGODNIA = CFG.get("podsumowanie_tygodnia", True)  # niedziela wieczorem na czacie
 PORT_API = CFG.get("port_api", 8765)  # lokalne API dla strony (tylko 127.0.0.1)
+KOPIA_W_DM = CFG.get("kopia_w_dm", True)  # co poniedziałek spakowana baza w prywatnej wiadomości do właściciela
+AUTOMOD = {
+    "wlaczony": True,
+    "flood_wiadomosci": 6, "flood_sekundy": 8,          # 6 wiadomości w 8 s
+    "powtorzenia": 3, "powtorzenia_sekundy": 30,        # ta sama wiadomość 3x w 30 s
+    "oznaczenia": 5,                                    # 5+ oznaczonych osób/ról w jednej wiadomości
+    "caps_min_liter": 15, "caps_procent": 75,           # wiadomość pisana CAPSLOCKIEM
+    "wyciszenia_min": [5, 30, 120],                     # kolejne wyciszenia w ciągu doby
+    **CFG.get("automod", {}),
+}
 TOKEN_API = os.getenv("PANEL_API_TOKEN", "")
 POWITANIA = CFG.get("powitania", [
     "Witaj {uzytkownik}! Rozgość się i czuj się jak u siebie.",
@@ -279,7 +294,7 @@ async def on_ready():
     await uzupelnij_historie_vip()
     for petla in (przypomnienie_bump, codzienny_mem, naliczaj_xp_voice, rotacja_statusu,
                   rotacja_vip, sprawdz_twitch, sprawdz_youtube, zapisz_licznik_wiadomosci,
-                  urodziny_petla, liczniki_kanalow, podsumowanie_tygodnia):
+                  urodziny_petla, liczniki_kanalow, podsumowanie_tygodnia, kopia_tygodniowa):
         if not petla.is_running():
             petla.start()
 
@@ -335,6 +350,7 @@ async def naliczaj_xp_voice():
                 xp = dodaj_xp(dane, member.id, XP_VOICE_NA_MINUTE)
                 p = profil_uzytkownika(dane, member.id)
                 p["voice_min"] = p.get("voice_min", 0) + 1
+                dopisz_aktywnosc(dane, "v")
                 nowe = przyznaj_odznaki(dane, member.id)
                 if nowe:
                     do_ogloszenia.append((member.id, nowe))
@@ -662,7 +678,7 @@ async def on_member_unban(guild, user):
 
 @bot.event
 async def on_message_delete(message):
-    if message.author.bot or not message.guild:
+    if message.author.bot or not message.guild or message.id in usuniete_przez_automod:
         return
     embed = discord.Embed(title="🗑️ Usunięta wiadomość", color=discord.Color.red())
     embed.add_field(name="Autor", value=message.author.mention, inline=True)
@@ -720,15 +736,36 @@ async def obsluz_reklame(message):
 
 
 licznik_wiadomosci = {}  # user_id -> wiadomości od ostatniego zapisu
+aktywnosc_wiadomosci = defaultdict(int)  # (data, godzina) -> wiadomości od ostatniego zapisu
+DNI_AKTYWNOSCI = 35
+
+
+def dopisz_aktywnosc(dane, rodzaj, ile=1, kiedy=None):
+    """Mapa aktywności: meta["aktywnosc"][data] = {"w": [24 godziny wiadomości], "v": [24 godziny minut na voice]}."""
+    kiedy = kiedy or datetime.now(STREFA)
+    if isinstance(kiedy, tuple):
+        dzien, godzina = kiedy
+    else:
+        dzien, godzina = kiedy.date().isoformat(), kiedy.hour
+    akt = meta(dane).setdefault("aktywnosc", {})
+    wpis = akt.setdefault(dzien, {"w": [0] * 24, "v": [0] * 24})
+    wpis[rodzaj][godzina] += ile
+    if len(akt) > DNI_AKTYWNOSCI:
+        for stary in sorted(akt)[:-DNI_AKTYWNOSCI]:
+            del akt[stary]
 
 
 @tasks.loop(minutes=2)
 async def zapisz_licznik_wiadomosci():
-    if not licznik_wiadomosci:
+    if not licznik_wiadomosci and not aktywnosc_wiadomosci:
         return
     porcja = dict(licznik_wiadomosci)
     licznik_wiadomosci.clear()
+    godziny = dict(aktywnosc_wiadomosci)
+    aktywnosc_wiadomosci.clear()
     dane = wczytaj_baze()
+    for kiedy, ile in godziny.items():
+        dopisz_aktywnosc(dane, "w", ile, kiedy)
     do_ogloszenia = []
     for uid, ile in porcja.items():
         p = profil_uzytkownika(dane, uid)
@@ -745,6 +782,10 @@ async def zapisz_licznik_wiadomosci():
 async def on_message(message):
     if message.author.bot or not message.guild:
         return
+    if await automoderacja(message):
+        return
+    teraz_lok = datetime.now(STREFA)
+    aktywnosc_wiadomosci[(teraz_lok.date().isoformat(), teraz_lok.hour)] += 1
     if not bez_xp(message.author):
         licznik_wiadomosci[message.author.id] = licznik_wiadomosci.get(message.author.id, 0) + 1
 
@@ -818,6 +859,8 @@ async def on_command_error(ctx, error):
                        delete_after=8)
     elif isinstance(error, (commands.MemberNotFound, commands.BadArgument)):
         await ctx.send("⚠️ Nieprawidłowy argument.", delete_after=5)
+    elif isinstance(error, commands.CheckFailure):
+        await ctx.send("⛔ Ta komenda jest tylko dla właściciela serwera.", delete_after=5)
     else:
         print(f"[Komenda {ctx.command}] Błąd: {error}")
 
@@ -1904,6 +1947,247 @@ async def klik_ankiety(interaction, wybor):
     await interaction.response.edit_message(embed=embed_ankiety(a), view=przyciski_ankiety(a))
 
 
+
+# ================= AUTOMODERACJA =================
+
+historia_wiadomosci = defaultdict(lambda: deque(maxlen=12))  # user_id -> [(czas, treść, wiadomość)]
+ukarany_do = {}  # user_id -> czas, do którego kolejne wiadomości z serii są tylko usuwane
+
+
+def zapisz_kare(dane, user_id, typ, powod, minuty=0, przez="Automoderacja"):
+    kary = meta(dane).setdefault("kary", [])
+    kary.append({"id": str(user_id), "typ": typ, "powod": powod, "minuty": minuty, "przez": przez,
+                 "data": datetime.now(STREFA).isoformat(timespec="minutes")})
+    del kary[:-500]
+
+
+def kary_z_doby(dane, user_id, typ=None):
+    granica = (datetime.now(STREFA) - timedelta(hours=24)).isoformat(timespec="minutes")
+    return [k for k in meta(dane).get("kary", []) if k["id"] == str(user_id) and k["data"] >= granica
+            and (typ is None or k["typ"] == typ)]
+
+
+usuniete_przez_automod = deque(maxlen=200)  # żeby log usuniętych wiadomości nie dublował automoderacji
+
+
+async def usun_po_cichu(wiadomosci):
+    for w in wiadomosci:
+        usuniete_przez_automod.append(w.id)
+        try:
+            await w.delete()
+        except discord.HTTPException:
+            pass
+
+
+async def automoderacja(message):
+    """Zwraca True, jeśli wiadomość została usunięta przez automoderację."""
+    autor = message.author
+    if not AUTOMOD.get("wlaczony") or not isinstance(autor, discord.Member):
+        return False
+    uprawnienia = autor.guild_permissions
+    if uprawnienia.administrator or uprawnienia.manage_messages or uprawnienia.moderate_members:
+        return False
+
+    teraz = time.time()
+    if ukarany_do.get(autor.id, 0) > teraz:  # reszta serii po karze
+        await usun_po_cichu([message])
+        return True
+
+    tresc = message.content.strip().lower()
+    hist = historia_wiadomosci[autor.id]
+    hist.append((teraz, tresc, message))
+
+    powod, do_usuniecia, wycisz = None, [message], True
+    w_oknie = [h for h in hist if teraz - h[0] <= AUTOMOD["flood_sekundy"]]
+    powtorki = [h for h in hist if tresc and len(tresc) >= 3 and h[1] == tresc
+                and teraz - h[0] <= AUTOMOD["powtorzenia_sekundy"]]
+    oznaczeni = {m.id for m in message.mentions if m.id != autor.id} | {r.id for r in message.role_mentions}
+    litery = [c for c in message.content if c.isalpha()]
+
+    if len(w_oknie) >= AUTOMOD["flood_wiadomosci"]:
+        powod, do_usuniecia = "Flood (za dużo wiadomości naraz)", [h[2] for h in w_oknie]
+    elif len(powtorki) >= AUTOMOD["powtorzenia"]:
+        powod, do_usuniecia = "Spam (powtarzanie tej samej wiadomości)", [h[2] for h in powtorki]
+    elif len(oznaczeni) >= AUTOMOD["oznaczenia"] or message.mention_everyone:
+        powod = "Masowe oznaczanie"
+    elif len(litery) >= AUTOMOD["caps_min_liter"] and \
+            sum(c.isupper() for c in litery) * 100 >= AUTOMOD["caps_procent"] * len(litery):
+        powod, wycisz = "Pisanie CAPSLOCKIEM", False
+    if not powod:
+        return False
+
+    hist.clear()
+    await usun_po_cichu(do_usuniecia)
+    dane = wczytaj_baze()
+    minuty = 0
+    if not wycisz and len(kary_z_doby(dane, autor.id, "caps")) >= 2:
+        wycisz = True  # trzecie upomnienie za CAPS w ciągu doby kończy się wyciszeniem
+    if wycisz:
+        poprzednie = len(kary_z_doby(dane, autor.id, "wyciszenie"))
+        progi = AUTOMOD["wyciszenia_min"]
+        minuty = progi[min(poprzednie, len(progi) - 1)]
+        try:
+            await autor.timeout(timedelta(minutes=minuty), reason=f"Automoderacja: {powod}")
+        except discord.HTTPException:
+            minuty = 0
+        ukarany_do[autor.id] = teraz + 10
+    zapisz_kare(dane, autor.id, "wyciszenie" if minuty else "caps" if "CAPS" in powod else "upomnienie", powod, minuty)
+    zapisz_baze(dane)
+
+    kara = f"wyciszenie na **{minuty} min**" if minuty else "upomnienie"
+    await message.channel.send(f"🛡️ {autor.mention}, {powod.lower()} – {kara}.", delete_after=8,
+                               allowed_mentions=discord.AllowedMentions(users=True))
+    embed = discord.Embed(title="🛡️ Automoderacja", color=discord.Color.orange(),
+                          description=f"{autor.mention} ({autor.name})\n**Powód:** {powod}\n**Kara:** {kara}\n"
+                                      f"**Kanał:** {message.channel.mention} · usunięto wiadomości: {len(do_usuniecia)}")
+    if message.content:
+        embed.add_field(name="Treść", value=przytnij(message.content, 500), inline=False)
+    await wyslij_log(embed)
+    return True
+
+
+def parsuj_czas(tekst):
+    """'10m', '2h', '1d', '30' (minuty) -> minuty."""
+    m = re.fullmatch(r"(\d+)\s*([mhd]?)", tekst.strip().lower())
+    if not m:
+        return None
+    minuty = int(m.group(1)) * {"": 1, "m": 1, "h": 60, "d": 1440}[m.group(2)]
+    return minuty if 1 <= minuty <= 28 * 1440 else None
+
+
+@bot.hybrid_command(description="Wycisz osobę na określony czas, np. 10m, 2h, 1d")
+@commands.has_permissions(moderate_members=True)
+@app_commands.describe(osoba="Kogo wyciszyć", czas="np. 10m, 2h, 1d", powod="Powód (opcjonalnie)")
+async def wycisz(ctx, osoba: discord.Member, czas: str, *, powod: str = "Brak powodu"):
+    minuty = parsuj_czas(czas)
+    if not minuty:
+        await ctx.send("⚠️ Podaj czas, np. `10m`, `2h` albo `1d` (maks. 28 dni).", ephemeral=True)
+        return
+    if osoba.top_role >= ctx.author.top_role and ctx.author != ctx.guild.owner:
+        await ctx.send("⛔ Nie możesz wyciszyć osoby z taką samą lub wyższą rolą.", ephemeral=True)
+        return
+    try:
+        await osoba.timeout(timedelta(minutes=minuty), reason=f"{powod} (przez {ctx.author})")
+    except discord.HTTPException:
+        await ctx.send("⚠️ Bot nie może wyciszyć tej osoby (za niska rola bota).", ephemeral=True)
+        return
+    dane = wczytaj_baze()
+    zapisz_kare(dane, osoba.id, "wyciszenie", powod, minuty, przez=ctx.author.display_name)
+    zapisz_baze(dane)
+    await ctx.send(f"🔇 {osoba.mention} wyciszony(a) na **{czas}**. Powód: {powod}",
+                   allowed_mentions=discord.AllowedMentions.none())
+    await wyslij_log(discord.Embed(title="🔇 Wyciszenie", color=discord.Color.orange(),
+                                   description=f"{osoba.mention} na **{czas}**\n**Powód:** {powod}\n"
+                                               f"**Przez:** {ctx.author.mention}"))
+
+
+@bot.hybrid_command(description="Zdejmij wyciszenie")
+@commands.has_permissions(moderate_members=True)
+async def odcisz(ctx, osoba: discord.Member):
+    await osoba.timeout(None, reason=f"Odciszone przez {ctx.author}")
+    await ctx.send(f"🔊 Zdjęto wyciszenie z {osoba.mention}.", allowed_mentions=discord.AllowedMentions.none())
+    await wyslij_log(discord.Embed(title="🔊 Zdjęto wyciszenie", color=discord.Color.green(),
+                                   description=f"{osoba.mention} · przez {ctx.author.mention}"))
+
+
+@bot.hybrid_command(description="Historia kar (moderacja)")
+@commands.has_permissions(moderate_members=True)
+async def kary(ctx, osoba: discord.Member = None):
+    lista = meta(wczytaj_baze()).get("kary", [])
+    if osoba:
+        lista = [k for k in lista if k["id"] == str(osoba.id)]
+    lista = lista[-10:][::-1]
+    if not lista:
+        await ctx.send("✅ Brak kar." if osoba else "✅ Nikt nie dostał jeszcze kary.", ephemeral=True)
+        return
+    linie = [f"`{k['data'][5:16].replace('T', ' ')}` <@{k['id']}> – {k['powod']}"
+             + (f" · **{k['minuty']} min**" if k["minuty"] else "") + f" · {k['przez']}" for k in lista]
+    embed = discord.Embed(title="📋 Ostatnie kary" + (f" – {osoba.display_name}" if osoba else ""),
+                          description="\n".join(linie), color=discord.Color.orange())
+    await ctx.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+# ================= KOPIA BAZY I AKTUALIZACJE =================
+
+def spakuj_baze():
+    bufor = io.BytesIO()
+    with zipfile.ZipFile(bufor, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(PLIK_BAZY, "baza.json")
+        if os.path.exists("config.json"):
+            z.write("config.json", "config.json")
+    bufor.seek(0)
+    return bufor
+
+
+async def wyslij_kopie(odbiorca):
+    nazwa = f"kopia-bazy-{datetime.now(STREFA):%Y-%m-%d}.zip"
+    await odbiorca.send("💾 Kopia bazy bota (XP, odznaki, ustawienia). Zachowaj ją – przyda się, gdyby serwer padł.",
+                        file=discord.File(spakuj_baze(), filename=nazwa))
+
+
+@tasks.loop(hours=1)
+async def kopia_tygodniowa():
+    """W poniedziałek rano wysyła właścicielowi serwera spakowaną bazę – kopia poza VPS."""
+    if not KOPIA_W_DM:
+        return
+    teraz = datetime.now(STREFA)
+    tydzien = f"{teraz.isocalendar().year}-W{teraz.isocalendar().week:02d}"
+    dane = wczytaj_baze()
+    if teraz.weekday() != 0 or teraz.hour < 6 or meta(dane).get("kopia_dm") == tydzien:
+        return
+    for guild in bot.guilds:
+        if guild.owner:
+            try:
+                await wyslij_kopie(guild.owner)
+            except discord.HTTPException as e:
+                print(f"[Kopia] Nie udało się wysłać: {e}")
+                return
+    meta(dane)["kopia_dm"] = tydzien
+    zapisz_baze(dane)
+
+
+@kopia_tygodniowa.before_loop
+async def przed_kopia():
+    await bot.wait_until_ready()
+
+
+def tylko_wlasciciel():
+    async def predykat(ctx):
+        return ctx.guild is not None and ctx.author.id == ctx.guild.owner_id
+    return commands.check(predykat)
+
+
+@bot.command()
+@tylko_wlasciciel()
+async def kopia(ctx):
+    """Wysyła Ci teraz kopię bazy w prywatnej wiadomości."""
+    try:
+        await wyslij_kopie(ctx.author)
+        await ctx.message.add_reaction("📬")
+    except discord.Forbidden:
+        await ctx.send("⚠️ Nie mogę wysłać Ci prywatnej wiadomości – włącz je w ustawieniach prywatności serwera.")
+
+
+@bot.command()
+@tylko_wlasciciel()
+async def wdroz(ctx, co: str = "wszystko"):
+    """Pobiera najnowszy kod z GitHuba i wdraża go: !wdroz [bot|strona|wszystko]."""
+    co = co.lower()
+    if co not in ("bot", "strona", "wszystko"):
+        await ctx.send("Użycie: `!wdroz` albo `!wdroz bot` / `!wdroz strona`")
+        return
+    skrypt = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aktualizuj.py")
+    if not os.path.exists(skrypt):
+        await ctx.send("⚠️ Brak pliku aktualizuj.py obok bota.")
+        return
+    log = open("aktualizacja.log", "a", encoding="utf-8")
+    # Osobna sesja: skrypt przeżyje restart bota i sam wyśle wynik na ten kanał
+    # setsid -f: proces odłącza się od bota, więc pm2 nie zabije go razem z botem przy restarcie
+    subprocess.Popen(["setsid", "-f", sys.executable, skrypt, co, str(ctx.channel.id)], stdout=log, stderr=log,
+                     stdin=subprocess.DEVNULL, cwd=os.path.dirname(skrypt))
+    await ctx.send(f"🚀 Pobieram najnowszy kod z GitHuba ({co}) i wdrażam. Wynik pojawi się tutaj za ok. minutę.")
+
+
 # ================= LOKALNE API DLA STRONY =================
 # Strona (discord-panel) nie zapisuje bazy sama – prosi o to bota, żeby nie nadpisywać sobie nawzajem danych.
 # Nasłuch tylko na 127.0.0.1 i wymagany wspólny token z .env (PANEL_API_TOKEN).
@@ -1999,6 +2283,10 @@ async def api_ostrzezenia(request):
     return odpowiedz({"ostrzezenia": {k: v for k, v in meta(dane).get("ostrzezenia", {}).items() if v}})
 
 
+async def api_kary(request):
+    return odpowiedz({"kary": meta(wczytaj_baze()).get("kary", [])[-50:][::-1]})
+
+
 async def uruchom_api():
     if not TOKEN_API:
         print("[API] Brak PANEL_API_TOKEN w .env – API dla strony wyłączone")
@@ -2010,6 +2298,7 @@ async def uruchom_api():
     app.router.add_post("/xp", api_xp)
     app.router.add_get("/ostrzezenia", api_ostrzezenia)
     app.router.add_post("/ostrzezenia", api_ostrzezenia)
+    app.router.add_get("/kary", api_kary)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     try:

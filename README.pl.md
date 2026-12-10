@@ -24,6 +24,16 @@ Wielofunkcyjny bot na Discorda napisany w Pythonie z użyciem [discord.py](https
 - `!rolepanel @rola …` – samodzielne branie ról przyciskami (role z uprawnieniami moderatora są odrzucane)
 - przyciski obsługiwane po `custom_id`, więc ankiety i panele ról działają też po restarcie
 
+**Automoderacja**
+- flood, powtarzanie wiadomości, masowe oznaczanie i CAPSLOCK usuwane automatycznie
+- coraz dłuższe wyciszenia w ciągu doby (5 min → 30 min → 2 h, do ustawienia); moderatorzy są pomijani
+- `/wycisz`, `/odcisz`, `/kary` – ręczne wyciszenia i historia kar (widoczna też w panelu admina na stronie)
+
+**Utrzymanie**
+- co tydzień spakowana kopia bazy w prywatnej wiadomości do właściciela (`!kopia` wysyła od razu) – kopia poza VPS
+- `!wdroz` – pobiera najnowszy kod z GitHuba (`aktualizuj.py`): sprawdzenie składni, kopia, restart w pm2, test działania i automatyczne cofnięcie; wynik trafia na Discorda
+- dane do mapy aktywności (wiadomości i minuty na voice w każdej godzinie, ostatnie 35 dni) dla strony
+
 **Moderacja i logi**
 - wykrywanie zaproszeń na inne serwery, system ostrzeżeń i automatyczny timeout po 3 ostrzeżeniach
 - logi wejść, wyjść, banów, usuniętych i edytowanych wiadomości
