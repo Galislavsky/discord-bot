@@ -2690,36 +2690,72 @@ async def uruchom_api():
 @bot.command()
 @commands.has_permissions(administrator=True)
 async def reg(ctx):
+    """Wysyła regulamin – albo podmienia poprzednią wersję, jeśli bot już go wysłał na tym kanale."""
     await ctx.message.delete()
     p = ctx.prefix
-    embed = discord.Embed(
-        title="📜 Regulamin i informacje",
+    kanal_komend = f"<#{ID_KANALU_KOMEND}>" if ID_KANALU_KOMEND else "kanale z komendami"
+    am = AUTOMOD
+
+    zasady = discord.Embed(
+        title="📜 Regulamin serwera",
         description=(
             "🤝 **Szacunek** – zero wyzwisk, hejtu i toksycznego zachowania.\n\n"
             "🛑 **Zakaz spamu** – nie pinguj bez potrzeby (@everyone, @here) i nie powtarzaj wiadomości.\n\n"
-            "💬 **Kanały** – trzymaj się tematu danego kanału.\n\n"
+            "💬 **Kanały** – trzymaj się tematu danego kanału. Komend bota używaj na " + kanal_komend + ".\n\n"
             "🔞 **Zero NSFW** – zakaz treści 18+ i drastycznych.\n\n"
             "🚫 **Brak reklam** – nie wysyłaj zaproszeń na inne serwery na czacie ani w DM.\n\n"
-            "👑 **Administracja** – decyzje administracji i moderacji są ostateczne.\n\n"
-            "🤖 **Bot i komendy:**\n"
-            "📈 **Rangi** – XP za pisanie i rozmowy na kanałach głosowych, bot sam nadaje wyższe rangi.\n"
-            "🌟 **VIP** – 1. dnia miesiąca najaktywniejsza osoba z poprzedniego miesiąca dostaje rangę VIP.\n"
-            f"👤 **{p}profil** – karta rangi: XP, ranga, miejsce w rankingu.\n"
-            f"🎁 **{p}daily** – codzienny bonus XP, rosnący z serią.\n"
-            f"👑 **{p}viptop** – liderzy bieżącego miesiąca.\n"
-            f"🏅 **{p}odznaki** – Twoje odznaki i postęp do kolejnych.\n"
-            f"🎂 **{p}urodziny 15.03** – ustaw urodziny, a dostaniesz życzenia i bonus XP.\n"
-            f"🏆 **{p}top** i **{p}ranking** – ranking ogólny.\n"
-            f"🎵 **{p}graj <tytuł/link>** – muzyka ({p}pomin, {p}pauza, {p}wznow, {p}kolejka, {p}glosnosc, {p}wyjdz).\n"
-            "🎫 **Tickety** – kontakt z administracją przez kanał pomocy."
-            + (f"\n🤖 Komend bota używaj na <#{ID_KANALU_KOMEND}>." if ID_KANALU_KOMEND else "")
-            + (f"\n🌐 **Strona serwera:** {STRONA} – ranking, profile, a po zalogowaniu przez Discord Twoje ustawienia" if STRONA else "")
+            "👑 **Administracja** – decyzje administracji i moderacji są ostateczne."
         ),
         color=0x2B2D31,
     )
-    embed.set_footer(text="Dołączenie do serwera oznacza akceptację regulaminu.")
-    await ctx.send(embed=embed)
+    zasady.add_field(name="🛡️ Automoderacja – bot pilnuje porządku sam", inline=False, value=(
+        f"• **Flood** – {am['flood_wiadomosci']} wiadomości w {am['flood_sekundy']} s\n"
+        f"• **Spam** – ta sama wiadomość {am['powtorzenia']}× pod rząd\n"
+        f"• **Masowe oznaczanie** – {am['oznaczenia']}+ osób lub ról w jednej wiadomości\n"
+        "• **CAPSLOCK** – najpierw upomnienie, za trzecim razem w ciągu doby wyciszenie\n"
+        f"Kara to **wyciszenie**: {', '.join(f'{m} min' if m < 60 else f'{m // 60} h' for m in am['wyciszenia_min'])} "
+        "– kolejne w ciągu doby trwają dłużej.\n"
+        "• **Reklamy** – wiadomość znika, a po **3 ostrzeżeniach** jest wyciszenie na 1 h."))
 
+    bot_info = discord.Embed(title="🤖 Bot, XP i komendy", color=0x5865F2, description=(
+        "📈 **Rangi** – XP za pisanie i rozmowy na kanałach głosowych, bot sam nadaje wyższe rangi.\n"
+        "🌟 **VIP** – 1. dnia miesiąca najaktywniejsza osoba z poprzedniego miesiąca dostaje rangę VIP.\n"
+        "🏅 **Odznaki** – 12 odznak za aktywność, ogłaszanych na czacie.\n\n"
+        f"👤 **{p}profil** – karta rangi: XP, ranga, miejsce w rankingu\n"
+        f"🎁 **{p}daily** – codzienny bonus XP, rosnący z serią\n"
+        f"🏅 **{p}odznaki** – Twoje odznaki i postęp do kolejnych\n"
+        f"🎂 **{p}urodziny 15.03** – w urodziny życzenia i **+{XP_URODZINY} XP**\n"
+        f"🏆 **{p}top** · **{p}ranking** · **{p}viptop** – rankingi ogólne i miesięczne\n"
+        f"🎵 **{p}graj <tytuł/link>** – muzyka ({p}pomin, {p}pauza, {p}wznow, {p}kolejka, {p}glosnosc, {p}wyjdz)\n"
+        "🎫 **Tickety** – kontakt z administracją przez kanał pomocy\n\n"
+        f"Komendy działają też jako slash: wpisz `/` na {kanal_komend}."))
+
+    zycie = discord.Embed(title="🎉 Życie serwera", color=0x57F287, description=(
+        "📅 **Wydarzenia** – na kanale ogłoszeń; kliknij **Będę** albo **Może**, a bot przypomni Ci 15 min przed startem.\n"
+        "🎁 **Losowania** – kliknij **Biorę udział**; zwycięzcę bot losuje sam.\n"
+        f"⭐ **Najlepsze wiadomości** – daj ⭐ pod dobrą wiadomością; przy kilku gwiazdkach trafia na tablicę, "
+        f"a autor dostaje **+{XP_STARBOARD} XP** (własna gwiazdka się nie liczy).\n"
+        "📊 **Ankiety** – głosujesz przyciskiem i możesz zmienić zdanie.\n"
+        "📅 **Podsumowanie tygodnia** – w niedzielę wieczorem: kto najwięcej pisał, siedział na voice i zdobył XP.\n"
+        + (f"🏠 **Własny pokój** – wejdź na <#{ID_KANALU_JTC}>, a bot utworzy Twój kanał głosowy." if ID_KANALU_JTC else "")
+        + (f"\n\n🌐 **Strona serwera: {STRONA}**\nRankingi, profile z odznakami, wydarzenia i mapa aktywności. "
+           "Po **zalogowaniu przez Discord** ustawisz urodziny albo ukryjesz się w rankingu." if STRONA else "")))
+    zycie.set_footer(text="Dołączenie do serwera oznacza akceptację regulaminu.")
+
+    embedy = [zasady, bot_info, zycie]
+    dane = wczytaj_baze()
+    zapis = meta(dane).get("regulamin_wiadomosc", {})
+    if zapis.get("kanal") == ctx.channel.id:
+        try:
+            stara = await ctx.channel.fetch_message(zapis["id"])
+            await stara.edit(embeds=embedy)
+            await ctx.send("✅ Regulamin zaktualizowany.", delete_after=5)
+            return
+        except discord.HTTPException:
+            pass
+    wiad = await ctx.send(embeds=embedy)
+    meta(dane)["regulamin_wiadomosc"] = {"kanal": ctx.channel.id, "id": wiad.id}
+    zapisz_baze(dane)
 
 if __name__ == "__main__":
     if not TOKEN_BOTA:
