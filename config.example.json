@@ -81,5 +81,6 @@
         "proces_bota": "PierwszyBot",
         "proces_strony": "discord-panel",
         "adres_strony": "http://127.0.0.1:8000"
-    }
+    },
+    "xp_starboard": 50
 }

@@ -10,7 +10,7 @@ import time
 import zipfile
 from collections import defaultdict, deque
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -86,6 +86,7 @@ GRAFIKA_POWITALNA = CFG.get("grafika_powitalna", True)
 XP_URODZINY = CFG.get("xp_urodziny", 100)
 PODSUMOWANIE_TYGODNIA = CFG.get("podsumowanie_tygodnia", True)  # niedziela wieczorem na czacie
 PORT_API = CFG.get("port_api", 8765)  # lokalne API dla strony (tylko 127.0.0.1)
+XP_STARBOARD = CFG.get("xp_starboard", 50)  # bonus dla autora wiadomości, która trafi na tablicę najlepszych
 KOPIA_W_DM = CFG.get("kopia_w_dm", True)  # co poniedziałek spakowana baza w prywatnej wiadomości do właściciela
 AUTOMOD = {
     "wlaczony": True,
@@ -294,7 +295,7 @@ async def on_ready():
     await uzupelnij_historie_vip()
     for petla in (przypomnienie_bump, codzienny_mem, naliczaj_xp_voice, rotacja_statusu,
                   rotacja_vip, sprawdz_twitch, sprawdz_youtube, zapisz_licznik_wiadomosci,
-                  urodziny_petla, liczniki_kanalow, podsumowanie_tygodnia, kopia_tygodniowa):
+                  urodziny_petla, liczniki_kanalow, podsumowanie_tygodnia, kopia_tygodniowa, harmonogram):
         if not petla.is_running():
             petla.start()
 
@@ -1911,6 +1912,10 @@ async def on_interaction(interaction: discord.Interaction):
         await klik_roli(interaction, int(cid.split(":")[1]))
     elif cid.startswith("ankieta:"):
         await klik_ankiety(interaction, cid.split(":")[1])
+    elif cid.startswith("wydarzenie:"):
+        await klik_wydarzenia(interaction, cid.split(":")[1])
+    elif cid.startswith("losowanie:"):
+        await klik_losowania(interaction)
 
 
 async def klik_roli(interaction, rola_id):
@@ -2186,6 +2191,378 @@ async def wdroz(ctx, co: str = "wszystko"):
     subprocess.Popen(["setsid", "-f", sys.executable, skrypt, co, str(ctx.channel.id)], stdout=log, stderr=log,
                      stdin=subprocess.DEVNULL, cwd=os.path.dirname(skrypt))
     await ctx.send(f"🚀 Pobieram najnowszy kod z GitHuba ({co}) i wdrażam. Wynik pojawi się tutaj za ok. minutę.")
+
+
+
+# ================= WYDARZENIA, LOSOWANIA I TABLICA NAJLEPSZYCH =================
+# Tworzy tylko administracja (Zarządzanie serwerem); trafiają na kanał ogłoszeń.
+
+async def cicho_potwierdz(ctx, tekst):
+    """Slash-komenda: odpowiedź widoczna tylko dla autora; komenda z '!': reakcja ✅."""
+    if ctx.interaction:
+        await ctx.send(tekst, ephemeral=True)
+    else:
+        await ctx.message.add_reaction("✅")
+
+
+def parsuj_termin(tekst):
+    """'20.12 20:00', '20.12.2026 20:00', 'dziś 20:00', 'jutro 18:30' -> datetime w strefie serwera."""
+    tekst = tekst.strip().lower().replace("dzis", "dziś")
+    teraz = datetime.now(STREFA)
+    m = re.fullmatch(r"(dziś|jutro|pojutrze)\s+(\d{1,2})[:.](\d{2})", tekst)
+    if m:
+        dzien = teraz.date() + timedelta(days={"dziś": 0, "jutro": 1, "pojutrze": 2}[m.group(1)])
+        godz, minuta = int(m.group(2)), int(m.group(3))
+    else:
+        m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?\s+(\d{1,2})[:.](\d{2})", tekst)
+        if not m:
+            return None
+        rok = int(m.group(3)) if m.group(3) else teraz.year
+        try:
+            dzien = date(rok, int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            return None
+        godz, minuta = int(m.group(4)), int(m.group(5))
+        if not m.group(3) and datetime.combine(dzien, datetime.min.time(), STREFA) < teraz - timedelta(days=1):
+            dzien = dzien.replace(year=rok + 1)  # np. 05.01 wpisane w grudniu
+    if godz > 23 or minuta > 59:
+        return None
+    return datetime(dzien.year, dzien.month, dzien.day, godz, minuta, tzinfo=STREFA)
+
+
+def lista_osob(ids, limit=25):
+    if not ids:
+        return "—"
+    txt = ", ".join(f"<@{i}>" for i in ids[:limit])
+    return txt + (f" i {len(ids) - limit} więcej" if len(ids) > limit else "")
+
+
+def embed_wydarzenia(w):
+    start = datetime.fromisoformat(w["start"])
+    ts = int(start.timestamp())
+    stan = "❌ **Odwołane**\n\n" if w.get("odwolane") else "✔️ **Zakończone**\n\n" if w.get("zakonczone") else ""
+    embed = discord.Embed(title=f"📅 {w['tytul']}", color=discord.Color.dark_grey() if stan else discord.Color.green(),
+                          description=f"{stan}{w.get('opis') or ''}\n\n🕗 **<t:{ts}:F>** (<t:{ts}:R>)".strip())
+    embed.add_field(name=f"✅ Będą ({len(w['tak'])})", value=lista_osob(w["tak"]), inline=False)
+    embed.add_field(name=f"🤔 Może ({len(w['moze'])})", value=lista_osob(w["moze"]), inline=False)
+    embed.set_footer(text="Zapisani dostaną przypomnienie 15 minut przed startem")
+    return embed
+
+
+def przyciski_wydarzenia(w):
+    view = discord.ui.View(timeout=None)
+    koniec = bool(w.get("odwolane") or w.get("zakonczone"))
+    view.add_item(discord.ui.Button(label="Będę", emoji="✅", custom_id="wydarzenie:tak", style=discord.ButtonStyle.success, disabled=koniec))
+    view.add_item(discord.ui.Button(label="Może", emoji="🤔", custom_id="wydarzenie:moze", style=discord.ButtonStyle.secondary, disabled=koniec))
+    view.add_item(discord.ui.Button(label="Nie będę", custom_id="wydarzenie:nie", style=discord.ButtonStyle.secondary, disabled=koniec))
+    if not koniec:
+        view.add_item(discord.ui.Button(label="Odwołaj", custom_id="wydarzenie:odwolaj", style=discord.ButtonStyle.danger))
+    return view
+
+
+@bot.hybrid_command(description="Ogłoś wydarzenie z zapisami (administracja)")
+@commands.has_permissions(manage_guild=True)
+@app_commands.describe(tytul="Np. Wspólne granie w CS2", kiedy="Np. 20.12 20:00, dziś 21:00, jutro 18:30",
+                       opis="Szczegóły (opcjonalnie)")
+async def wydarzenie(ctx, tytul: str, kiedy: str, *, opis: str = ""):
+    start = parsuj_termin(kiedy)
+    if not start or start < datetime.now(STREFA):
+        await ctx.send("⚠️ Podaj przyszły termin, np. `20.12 20:00`, `dziś 21:00` albo `jutro 18:30`.", ephemeral=True)
+        return
+    kanal = kanal_ogloszen(ctx.channel)
+    w = {"tytul": tytul[:200], "opis": opis[:1500], "start": start.isoformat(), "kanal": kanal.id,
+         "autor": ctx.author.id, "tak": [], "moze": []}
+    wiad = await kanal.send(embed=embed_wydarzenia(w), view=przyciski_wydarzenia(w))
+    dane = wczytaj_baze()
+    meta(dane).setdefault("wydarzenia", {})[str(wiad.id)] = w
+    zapisz_baze(dane)
+    await cicho_potwierdz(ctx, f"✅ Wydarzenie ogłoszone na {kanal.mention}: {wiad.jump_url}")
+
+
+async def klik_wydarzenia(interaction, wybor):
+    dane = wczytaj_baze()
+    w = meta(dane).get("wydarzenia", {}).get(str(interaction.message.id))
+    if w is None or w.get("odwolane") or w.get("zakonczone"):
+        await interaction.response.send_message("To wydarzenie jest już zamknięte.", ephemeral=True)
+        return
+    uid = interaction.user.id
+    if wybor == "odwolaj":
+        if not interaction.user.guild_permissions.manage_guild:
+            await interaction.response.send_message("⛔ Odwołać wydarzenie może tylko administracja.", ephemeral=True)
+            return
+        w["odwolane"] = True
+    else:
+        for lista in ("tak", "moze"):
+            if uid in w[lista]:
+                w[lista].remove(uid)
+        if wybor in ("tak", "moze"):
+            w[wybor].append(uid)
+    zapisz_baze(dane)
+    await interaction.response.edit_message(embed=embed_wydarzenia(w), view=przyciski_wydarzenia(w))
+
+
+def embed_losowania(l):
+    ts = int(datetime.fromisoformat(l["koniec"]).timestamp())
+    if l.get("zakonczone"):
+        wynik = (f"🏆 **Wygrywa:** {lista_osob(l['wygrani'])}" if l.get("wygrani") else "Nikt nie wziął udziału. 😢")
+        opis = f"{wynik}\n\nZakończone <t:{ts}:R> · uczestników: **{len(l['uczestnicy'])}**"
+        kolor = discord.Color.dark_grey()
+    else:
+        warunek = f"\n🔒 Wymagane: **{l['min_xp']} XP**" if l.get("min_xp") else ""
+        opis = (f"Kliknij **🎉 Biorę udział**, żeby się zapisać.{warunek}\n\n"
+                f"⏳ Koniec: **<t:{ts}:F>** (<t:{ts}:R>)\n🏆 Zwycięzców: **{l['zwyciezcy']}** · uczestników: **{len(l['uczestnicy'])}**")
+        kolor = discord.Color.gold()
+    return discord.Embed(title=f"🎁 Losowanie: {l['nagroda']}", description=opis, color=kolor)
+
+
+def przycisk_losowania(l):
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(label="Biorę udział", emoji="🎉", custom_id="losowanie:udzial",
+                                    style=discord.ButtonStyle.primary, disabled=bool(l.get("zakonczone"))))
+    return view
+
+
+@bot.hybrid_command(description="Losowanie z przyciskiem (administracja)")
+@commands.has_permissions(manage_guild=True)
+@app_commands.describe(nagroda="Co można wygrać", czas="Jak długo trwa, np. 30m, 2h, 3d",
+                       zwyciezcy="Ilu zwycięzców (domyślnie 1)", min_xp="Minimalne XP, żeby wziąć udział (domyślnie 0)")
+async def losowanie(ctx, nagroda: str, czas: str, zwyciezcy: int = 1, min_xp: int = 0):
+    minuty = parsuj_czas(czas)
+    if not minuty or not 1 <= zwyciezcy <= 20 or min_xp < 0:
+        await ctx.send("⚠️ Podaj czas (np. `2h`, `3d`, maks. 28 dni) i od 1 do 20 zwycięzców.", ephemeral=True)
+        return
+    kanal = kanal_ogloszen(ctx.channel)
+    l = {"nagroda": nagroda[:200], "koniec": (datetime.now(STREFA) + timedelta(minutes=minuty)).isoformat(),
+         "zwyciezcy": zwyciezcy, "min_xp": min_xp, "kanal": kanal.id, "autor": ctx.author.id, "uczestnicy": []}
+    wiad = await kanal.send(embed=embed_losowania(l), view=przycisk_losowania(l))
+    dane = wczytaj_baze()
+    meta(dane).setdefault("losowania", {})[str(wiad.id)] = l
+    zapisz_baze(dane)
+    await cicho_potwierdz(ctx, f"✅ Losowanie wystartowało na {kanal.mention}: {wiad.jump_url}")
+
+
+async def klik_losowania(interaction):
+    dane = wczytaj_baze()
+    l = meta(dane).get("losowania", {}).get(str(interaction.message.id))
+    if l is None or l.get("zakonczone"):
+        await interaction.response.send_message("To losowanie już się zakończyło.", ephemeral=True)
+        return
+    uid = interaction.user.id
+    if uid in l["uczestnicy"]:
+        l["uczestnicy"].remove(uid)
+        tekst = "Wypisano Cię z losowania."
+    else:
+        xp = profil_uzytkownika(dane, uid).get("xp", 0)
+        if xp < l.get("min_xp", 0):
+            await interaction.response.send_message(
+                f"🔒 Do tego losowania potrzebujesz **{l['min_xp']} XP** (masz {xp}).", ephemeral=True)
+            return
+        l["uczestnicy"].append(uid)
+        tekst = "🎉 Bierzesz udział! Kliknij jeszcze raz, żeby się wypisać."
+    zapisz_baze(dane)
+    await interaction.message.edit(embed=embed_losowania(l))
+    await interaction.response.send_message(tekst, ephemeral=True)
+
+
+async def rozlosuj(l, guild, ile=None):
+    obecni = [u for u in l["uczestnicy"] if guild is None or guild.get_member(u)]
+    kandydaci = [u for u in obecni if u not in l.get("wygrani", [])] if ile else obecni
+    return random.sample(kandydaci, min(ile or l["zwyciezcy"], len(kandydaci)))
+
+
+async def zakoncz_losowanie(msg_id, l):
+    kanal = bot.get_channel(l["kanal"])
+    l["zakonczone"] = True
+    l["wygrani"] = await rozlosuj(l, kanal.guild if kanal else None)
+    if not kanal:
+        return
+    try:
+        wiad = await kanal.fetch_message(int(msg_id))
+        await wiad.edit(embed=embed_losowania(l), view=przycisk_losowania(l))
+    except discord.HTTPException:
+        wiad = None
+    if l["wygrani"]:
+        tekst = f"🎉 Gratulacje {lista_osob(l['wygrani'])}! Wygrywasz: **{l['nagroda']}**. Odezwij się do administracji."
+    else:
+        tekst = f"Losowanie **{l['nagroda']}** zakończone – nikt nie wziął udziału."
+    await kanal.send(tekst, reference=wiad, mention_author=False,
+                     allowed_mentions=discord.AllowedMentions(users=True))
+
+
+@bot.command()
+@commands.has_permissions(manage_guild=True)
+async def reroll(ctx):
+    """Losuje nowego zwycięzcę w ostatnim zakończonym losowaniu."""
+    dane = wczytaj_baze()
+    losowania = meta(dane).get("losowania", {})
+    zakonczone = [(k, l) for k, l in losowania.items() if l.get("zakonczone")]
+    if not zakonczone:
+        await ctx.send("Nie ma jeszcze zakończonych losowań.")
+        return
+    msg_id, l = max(zakonczone, key=lambda x: x[1]["koniec"])
+    nowi = await rozlosuj(l, ctx.guild, ile=1)
+    if not nowi:
+        await ctx.send("Nie ma już kogo losować.")
+        return
+    l.setdefault("wygrani", []).extend(nowi)
+    zapisz_baze(dane)
+    kanal = bot.get_channel(l["kanal"]) or ctx.channel
+    await kanal.send(f"🔁 Ponowne losowanie **{l['nagroda']}** – wygrywa <@{nowi[0]}>! 🎉",
+                     allowed_mentions=discord.AllowedMentions(users=True))
+
+
+@tasks.loop(minutes=1)
+async def harmonogram():
+    """Przypomnienia o wydarzeniach i kończenie losowań."""
+    teraz = datetime.now(STREFA)
+    dane = wczytaj_baze()
+    m = meta(dane)
+    zmiany = False
+    for msg_id, w in list(m.get("wydarzenia", {}).items()):
+        start = datetime.fromisoformat(w["start"])
+        if w.get("odwolane") or w.get("zakonczone"):
+            if teraz - start > timedelta(days=30):
+                del m["wydarzenia"][msg_id]
+                zmiany = True
+            continue
+        if not w.get("przypomniano") and start - teraz <= timedelta(minutes=15):
+            w["przypomniano"] = True
+            zmiany = True
+            kanal = bot.get_channel(w["kanal"])
+            osoby = w["tak"] + w["moze"]
+            if kanal and start > teraz - timedelta(minutes=5):
+                ts = int(start.timestamp())
+                await kanal.send(f"⏰ **{w['tytul']}** zaczyna się <t:{ts}:R>! {lista_osob(osoby, 50) if osoby else ''}",
+                                 allowed_mentions=discord.AllowedMentions(users=True))
+        if teraz - start > timedelta(hours=2):
+            w["zakonczone"] = True
+            zmiany = True
+            kanal = bot.get_channel(w["kanal"])
+            if kanal:
+                try:
+                    wiad = await kanal.fetch_message(int(msg_id))
+                    await wiad.edit(embed=embed_wydarzenia(w), view=przyciski_wydarzenia(w))
+                except discord.HTTPException:
+                    pass
+    for msg_id, l in list(m.get("losowania", {}).items()):
+        if l.get("zakonczone"):
+            if teraz - datetime.fromisoformat(l["koniec"]) > timedelta(days=30):
+                del m["losowania"][msg_id]
+                zmiany = True
+            continue
+        if datetime.fromisoformat(l["koniec"]) <= teraz:
+            await zakoncz_losowanie(msg_id, l)
+            zmiany = True
+    if zmiany:
+        zapisz_baze(dane)
+
+
+@harmonogram.before_loop
+async def przed_harmonogramem():
+    await bot.wait_until_ready()
+
+
+# --- Tablica najlepszych wiadomości (starboard) ---
+
+GWIAZDKA = "⭐"
+
+
+@bot.command()
+@commands.has_permissions(manage_guild=True)
+async def starboard(ctx, *argumenty: str):
+    """!starboard – tworzy kanał „⭐┃najlepsze”; !starboard #kanał 5 – własny kanał i próg; !starboard off – wyłącza."""
+    dane = wczytaj_baze()
+    m = meta(dane)
+    kanal = ctx.message.channel_mentions[0] if ctx.message.channel_mentions else None
+    prog = next((int(a) for a in argumenty if a.isdigit()), 5)
+    if "off" in (a.lower() for a in argumenty):
+        m.pop("starboard_kanal", None)
+        zapisz_baze(dane)
+        await ctx.send("⭐ Tablica najlepszych wiadomości wyłączona.")
+        return
+    if kanal is None:
+        czat = bot.get_channel(ID_KANALU_CZATU)
+        kategoria = czat.category if czat else ctx.channel.category
+        kanal = await ctx.guild.create_text_channel(
+            "⭐┃najlepsze", category=kategoria, reason="Tablica najlepszych wiadomości",
+            topic=f"Wiadomości, które dostały co najmniej {prog}× {GWIAZDKA}. Dodaj reakcję {GWIAZDKA} pod dobrą wiadomością!",
+            overwrites={ctx.guild.default_role: discord.PermissionOverwrite(send_messages=False, add_reactions=False),
+                        ctx.guild.me: discord.PermissionOverwrite(send_messages=True, embed_links=True)})
+    m["starboard_kanal"] = kanal.id
+    m["starboard_prog"] = max(2, min(prog, 50))
+    zapisz_baze(dane)
+    await ctx.send(f"⭐ Tablica najlepszych: {kanal.mention} · próg: **{m['starboard_prog']}× {GWIAZDKA}** · "
+                   f"autor dostaje **+{XP_STARBOARD} XP**.")
+
+
+async def aktualizuj_starboard(payload):
+    if str(payload.emoji) != GWIAZDKA or not payload.guild_id:
+        return
+    dane = wczytaj_baze()
+    m = meta(dane)
+    id_tablicy = m.get("starboard_kanal")
+    if not id_tablicy or payload.channel_id == id_tablicy:
+        return
+    kanal = bot.get_channel(payload.channel_id)
+    tablica = bot.get_channel(id_tablicy)
+    if not kanal or not tablica or getattr(kanal, "nsfw", False):
+        return
+    try:
+        wiad = await kanal.fetch_message(payload.message_id)
+    except discord.HTTPException:
+        return
+    if wiad.author.bot:
+        return
+    reakcja = discord.utils.find(lambda r: str(r.emoji) == GWIAZDKA, wiad.reactions)
+    gwiazdki = 0
+    if reakcja:
+        gwiazdki = reakcja.count
+        if reakcja.me:
+            gwiazdki -= 1
+        async for u in reakcja.users():
+            if u.id == wiad.author.id:  # własna gwiazdka się nie liczy
+                gwiazdki -= 1
+                break
+    wpisy = m.setdefault("starboard", {})
+    wpis = wpisy.get(str(wiad.id))
+    naglowek = f"{GWIAZDKA} **{gwiazdki}** · {kanal.mention}"
+    if wpis:
+        try:
+            post = await tablica.fetch_message(wpis["post"])
+            await post.edit(content=naglowek)
+        except discord.HTTPException:
+            pass
+        return
+    if gwiazdki < m.get("starboard_prog", 5):
+        return
+    embed = discord.Embed(description=wiad.content[:4000] or None, color=discord.Color.gold(), timestamp=wiad.created_at)
+    embed.set_author(name=wiad.author.display_name, icon_url=wiad.author.display_avatar.url)
+    obraz = next((a.url for a in wiad.attachments if (a.content_type or "").startswith("image/")), None)
+    if obraz:
+        embed.set_image(url=obraz)
+    embed.add_field(name="Oryginał", value=f"[Przejdź do wiadomości]({wiad.jump_url})")
+    post = await tablica.send(naglowek, embed=embed)
+    wpisy[str(wiad.id)] = {"post": post.id, "autor": wiad.author.id}
+    if len(wpisy) > 1000:
+        for k in list(wpisy)[:-1000]:
+            del wpisy[k]
+    autor = wiad.guild.get_member(wiad.author.id) if wiad.guild else None
+    if autor and not bez_xp(autor):
+        xp = dodaj_xp(dane, autor.id, XP_STARBOARD)
+        zapisz_baze(dane)
+        await sprawdz_range(autor, xp)
+    else:
+        zapisz_baze(dane)
+
+
+@bot.event
+async def on_raw_reaction_add(payload):
+    await aktualizuj_starboard(payload)
+
+
+@bot.event
+async def on_raw_reaction_remove(payload):
+    await aktualizuj_starboard(payload)
 
 
 # ================= LOKALNE API DLA STRONY =================

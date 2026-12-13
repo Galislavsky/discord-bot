@@ -37,6 +37,11 @@ It combines a leveling system, moderation, tickets, music and automatic notifica
 - `!rolepanel @role …` – self-assignable roles with buttons (moderator-level roles are rejected)
 - buttons are handled by `custom_id`, so polls and role panels keep working after a restart
 
+**Events and giveaways** (admins only, posted in the announcements channel)
+- `/wydarzenie` – event with “Going / Maybe” buttons, attendee list and a reminder pinging attendees 15 minutes before; upcoming events are also shown on the website
+- `/losowanie` – giveaway with a join button, optional minimum XP, several winners and `!reroll`
+- `!starboard` – “hall of fame” channel: messages with 5× ⭐ are reposted there and the author gets bonus XP
+
 **Auto-moderation**
 - flood, repeated messages, mass mentions and CAPS LOCK are removed automatically
 - escalating timeouts within 24 h (5 min → 30 min → 2 h, configurable); moderators are exempt

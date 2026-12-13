@@ -35,6 +35,11 @@ Wielofunkcyjny bot na Discorda napisany w Pythonie z użyciem [discord.py](https
 - `!rolepanel @rola …` – samodzielne branie ról przyciskami (role z uprawnieniami moderatora są odrzucane)
 - przyciski obsługiwane po `custom_id`, więc ankiety i panele ról działają też po restarcie
 
+**Wydarzenia i losowania** (tylko administracja, na kanale ogłoszeń)
+- `/wydarzenie` – wydarzenie z przyciskami „Będę / Może”, listą zapisanych i przypomnieniem z oznaczeniem 15 minut przed startem; nadchodzące wydarzenia widać też na stronie
+- `/losowanie` – losowanie z przyciskiem, opcjonalnym minimum XP, kilkoma zwycięzcami i `!reroll`
+- `!starboard` – kanał najlepszych wiadomości: wiadomości z 5× ⭐ trafiają tam automatycznie, a autor dostaje bonus XP
+
 **Automoderacja**
 - flood, powtarzanie wiadomości, masowe oznaczanie i CAPSLOCK usuwane automatycznie
 - coraz dłuższe wyciszenia w ciągu doby (5 min → 30 min → 2 h, do ustawienia); moderatorzy są pomijani
