@@ -375,7 +375,7 @@ async def rotacja_vip():
     if m.get("ostatni_reset") == teraz.month:
         return
 
-    uzytkownicy = tylko_uzytkownicy(dane)
+    uzytkownicy = {k: v for k, v in tylko_uzytkownicy(dane).items() if jest_na_serwerze(k)}
     if not uzytkownicy:
         return
 
@@ -993,9 +993,19 @@ def rysuj_powitanie(avatar_bytes, nazwa, numer, serwer):
 MEDALE = {1: "🥇", 2: "🥈", 3: "🥉"}
 
 
+def jest_na_serwerze(user_id):
+    """Czy osoba nadal jest na serwerze. Gdy bot nie zna jeszcze listy członków – zakładamy, że tak."""
+    guild = bot.guilds[0] if bot.guilds else None
+    if guild is None or not guild.chunked:
+        return True
+    return guild.get_member(int(user_id)) is not None
+
+
 def posortuj(dane, klucz):
-    """Ranking bez osób, które ukryły się w ustawieniach na stronie."""
-    return sorted(((k, v) for k, v in tylko_uzytkownicy(dane).items() if not v.get("ukryty")),
+    """Ranking bez osób ukrytych w ustawieniach strony i bez tych, które opuściły serwer
+    (ich XP zostaje w bazie – po powrocie wracają do rankingu)."""
+    return sorted(((k, v) for k, v in tylko_uzytkownicy(dane).items()
+                   if not v.get("ukryty") and jest_na_serwerze(k)),
                   key=lambda x: x[1].get(klucz, 0), reverse=True)
 
 
