@@ -2268,6 +2268,125 @@ async def klik_swiezego_konta(interaction, akcja, uid):
     await interaction.response.edit_message(embed=embed, view=przyciski_swiezego(uid, wylaczone=True))
 
 
+
+# ================= PROPOZYCJE (FORUM) =================
+# Forum „💡┃propozycje”: każdy pomysł to osobny post. Bot dodaje 👍/👎 i tag „Nowa”,
+# a administracja zmienia status komendą /status wpisaną w poście.
+
+STATUSY_PROPOZYCJI = {
+    "nowa": ("🆕", "Nowa", discord.Color.blurple()),
+    "realizacja": ("🛠️", "W realizacji", discord.Color.orange()),
+    "przyjeta": ("✅", "Przyjęta", discord.Color.green()),
+    "odrzucona": ("❌", "Odrzucona", discord.Color.red()),
+}
+ALIASY_STATUSU = {"nowa": "nowa", "w realizacji": "realizacja", "realizacja": "realizacja", "robimy": "realizacja",
+                  "przyjeta": "przyjeta", "przyjęta": "przyjeta", "tak": "przyjeta",
+                  "odrzucona": "odrzucona", "nie": "odrzucona"}
+
+
+def forum_propozycji():
+    kid = meta(wczytaj_baze()).get("propozycje_kanal")
+    return bot.get_channel(kid) if kid else None
+
+
+def tag_statusu(forum, klucz):
+    nazwa = STATUSY_PROPOZYCJI[klucz][1]
+    return next((tg for tg in forum.available_tags if tg.name == nazwa), None)
+
+
+@bot.command()
+@commands.has_permissions(manage_guild=True)
+async def propozycje(ctx):
+    """Zamienia forum serwera w kanał propozycji: nazwa, opis, tagi statusów, domyślna reakcja 👍."""
+    fora = [c for c in ctx.guild.channels if isinstance(c, discord.ForumChannel)]
+    forum = next((f for f in fora if "propozycje" in f.name), None) or (fora[0] if len(fora) == 1 else None)
+    if forum is None:
+        await ctx.send("⚠️ Nie znalazłem jednego forum na serwerze. Utwórz kanał typu Forum i wpisz `!propozycje` jeszcze raz.")
+        return
+    istniejace = {tg.name: tg for tg in forum.available_tags}
+    tagi = [istniejace.get(n) or discord.ForumTag(name=n, emoji=e, moderated=True)
+            for e, n, _ in STATUSY_PROPOZYCJI.values()]
+    tagi += [tg for tg in forum.available_tags if tg.name not in {n for _, n, _ in STATUSY_PROPOZYCJI.values()}][:20 - len(tagi)]
+    await forum.edit(
+        name="💡┃propozycje",
+        topic=("Masz pomysł na serwer, bota albo wydarzenie? Załóż post: w tytule krótko, w treści szczegóły. "
+               "Głosujcie 👍 / 👎 – administracja odpowie w poście i zmieni status."),
+        available_tags=tagi, default_reaction_emoji="👍", reason="Kanał propozycji")
+    dane = wczytaj_baze()
+    meta(dane)["propozycje_kanal"] = forum.id
+    zapisz_baze(dane)
+    await ctx.send(f"💡 Gotowe: {forum.mention} to teraz kanał propozycji. Pod nowymi postami bot sam doda 👍/👎, "
+                   "a status zmienisz komendą `/status` wpisaną w poście.")
+
+
+@bot.event
+async def on_thread_create(thread):
+    forum = forum_propozycji()
+    if forum is None or thread.parent_id != forum.id:
+        return
+    await asyncio.sleep(2)  # pierwsza wiadomość posta pojawia się chwilę po samym poście
+    try:
+        start = thread.starter_message or await thread.fetch_message(thread.id)
+        for emoji in ("👍", "👎"):
+            await start.add_reaction(emoji)
+    except discord.HTTPException:
+        pass
+    tag = tag_statusu(forum, "nowa")
+    if tag and tag not in thread.applied_tags:
+        try:
+            await thread.edit(applied_tags=(list(thread.applied_tags) + [tag])[:5])
+        except discord.HTTPException:
+            pass
+    dane = wczytaj_baze()
+    meta(dane).setdefault("propozycje", {})[str(thread.id)] = {
+        "tytul": thread.name[:120], "autor": thread.owner_id, "status": "nowa",
+        "data": datetime.now(STREFA).isoformat(timespec="minutes")}
+    zapisz_baze(dane)
+
+
+@bot.hybrid_command(description="Zmień status propozycji – wpisz w poście na kanale propozycji (administracja)")
+@commands.has_permissions(manage_guild=True)
+@app_commands.describe(status="nowa, realizacja, przyjeta albo odrzucona", powod="Krótkie uzasadnienie (opcjonalnie)")
+@app_commands.choices(status=[app_commands.Choice(name=f"{e} {n}", value=k) for k, (e, n, _) in STATUSY_PROPOZYCJI.items()])
+async def status(ctx, status: str, *, powod: str = ""):
+    forum = forum_propozycji()
+    watek = ctx.channel
+    if forum is None or not isinstance(watek, discord.Thread) or watek.parent_id != forum.id:
+        await ctx.send("⚠️ Wpisz tę komendę w poście na kanale propozycji.", ephemeral=True)
+        return
+    klucz = ALIASY_STATUSU.get(status.lower().strip())
+    if not klucz:
+        await ctx.send("⚠️ Status: `nowa`, `realizacja`, `przyjeta` albo `odrzucona`.", ephemeral=True)
+        return
+    emoji, nazwa, kolor = STATUSY_PROPOZYCJI[klucz]
+    nazwy_statusow = {n for _, n, _ in STATUSY_PROPOZYCJI.values()}
+    tagi = [tg for tg in watek.applied_tags if tg.name not in nazwy_statusow]
+    tag = tag_statusu(forum, klucz)
+    if tag:
+        tagi = (tagi + [tag])[:5]
+    embed = discord.Embed(title=f"{emoji} Status: {nazwa}", description=powod[:1500] or None, color=kolor)
+    embed.set_footer(text=f"Odpowiedź administracji · {ctx.author.display_name}")
+    if ctx.interaction:
+        await ctx.send("✅ Zmieniono status.", ephemeral=True)
+    else:
+        try:
+            await ctx.message.delete()
+        except discord.HTTPException:
+            pass
+    autor = f"<@{watek.owner_id}>" if watek.owner_id else ""
+    await watek.send(content=autor or None, embed=embed, allowed_mentions=discord.AllowedMentions(users=True))
+    zamknij = klucz == "odrzucona"
+    try:
+        await watek.edit(applied_tags=tagi, archived=zamknij, locked=zamknij)
+    except discord.HTTPException:
+        pass
+    dane = wczytaj_baze()
+    wpis = meta(dane).setdefault("propozycje", {}).setdefault(str(watek.id), {"tytul": watek.name[:120], "autor": watek.owner_id})
+    wpis["status"] = klucz
+    wpis["odpowiedz"] = powod[:300]
+    zapisz_baze(dane)
+
+
 # ================= KOPIA BAZY I AKTUALIZACJE =================
 
 def spakuj_baze():
@@ -2894,6 +3013,9 @@ async def reg(ctx):
         f"⭐ **Najlepsze wiadomości** – daj ⭐ pod dobrą wiadomością; przy kilku gwiazdkach trafia na tablicę, "
         f"a autor dostaje **+{XP_STARBOARD} XP** (własna gwiazdka się nie liczy).\n"
         "📊 **Ankiety** – głosujesz przyciskiem i możesz zmienić zdanie.\n"
+        + (f"💡 **Propozycje** – masz pomysł na serwer? Załóż post na <#{meta(wczytaj_baze()).get('propozycje_kanal')}> "
+           "i głosuj 👍 / 👎 pod pomysłami innych.\n" if meta(wczytaj_baze()).get("propozycje_kanal") else "")
+        + 
         "📅 **Podsumowanie tygodnia** – w niedzielę wieczorem: kto najwięcej pisał, siedział na voice i zdobył XP.\n"
         + (f"🏠 **Własny pokój** – wejdź na <#{ID_KANALU_JTC}>, a bot utworzy Twój kanał głosowy." if ID_KANALU_JTC else "")
         + (f"\n\n🌐 **Strona serwera: {STRONA}**\nRankingi, profile z odznakami, wydarzenia i mapa aktywności. "
