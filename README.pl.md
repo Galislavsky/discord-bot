@@ -38,6 +38,7 @@ Wielofunkcyjny bot na Discorda napisany w Pythonie z użyciem [discord.py](https
 **Wydarzenia i losowania** (tylko administracja, na kanale ogłoszeń)
 - `/wydarzenie` – wydarzenie z przyciskami „Będę / Może”, listą zapisanych i przypomnieniem z oznaczeniem 15 minut przed startem; nadchodzące wydarzenia widać też na stronie
 - `/losowanie` – losowanie z przyciskiem, opcjonalnym minimum XP, kilkoma zwycięzcami i `!reroll`
+- forum propozycji (`!propozycje`): pod każdym nowym postem 👍/👎 i tag „Nowa”; administracja odpowiada komendą `/status` (w realizacji / przyjęta / odrzucona), odrzucone posty są zamykane
 - `!starboard` – kanał najlepszych wiadomości: wiadomości z 5× ⭐ trafiają tam automatycznie, a autor dostaje bonus XP
 
 **Automoderacja**
