@@ -45,6 +45,8 @@ It combines a leveling system, moderation, tickets, music and automatic notifica
 **Auto-moderation**
 - flood, repeated messages, mass mentions and CAPS LOCK are removed automatically
 - escalating timeouts within 24 h (5 min → 30 min → 2 h, configurable); moderators are exempt
+- 24 h trial period for new members: links are removed (second attempt = 30 min timeout), `!zaufany` lifts it early
+- alert in the log channel when an account younger than 7 days joins, with Kick / Ban buttons
 - `/wycisz`, `/odcisz`, `/kary` – manual timeouts and penalty history (also visible in the web admin panel)
 
 **Maintenance**
