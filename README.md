@@ -40,6 +40,7 @@ It combines a leveling system, moderation, tickets, music and automatic notifica
 **Events and giveaways** (admins only, posted in the announcements channel)
 - `/wydarzenie` – event with “Going / Maybe” buttons, attendee list and a reminder pinging attendees 15 minutes before; upcoming events are also shown on the website
 - `/losowanie` – giveaway with a join button, optional minimum XP, several winners and `!reroll`
+- suggestions forum (`!propozycje`): every new post gets 👍/👎 and a “New” tag; admins answer with `/status` (in progress / accepted / rejected), rejected posts are closed
 - `!starboard` – “hall of fame” channel: messages with 5× ⭐ are reposted there and the author gets bonus XP
 
 **Auto-moderation**
