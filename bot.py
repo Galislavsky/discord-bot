@@ -86,6 +86,8 @@ GRAFIKA_POWITALNA = CFG.get("grafika_powitalna", True)
 XP_URODZINY = CFG.get("xp_urodziny", 100)
 PODSUMOWANIE_TYGODNIA = CFG.get("podsumowanie_tygodnia", True)  # niedziela wieczorem na czacie
 PORT_API = CFG.get("port_api", 8765)  # lokalne API dla strony (tylko 127.0.0.1)
+OKRES_PROBNY_GODZ = CFG.get("okres_probny_godz", 24)  # przez tyle godzin od wejścia nowa osoba nie wrzuca linków
+SWIEZE_KONTO_DNI = CFG.get("swieze_konto_dni", 7)    # alert na logach, gdy konto Discord jest młodsze
 XP_STARBOARD = CFG.get("xp_starboard", 50)  # bonus dla autora wiadomości, która trafi na tablicę najlepszych
 KOPIA_W_DM = CFG.get("kopia_w_dm", True)  # co poniedziałek spakowana baza w prywatnej wiadomości do właściciela
 AUTOMOD = {
@@ -657,9 +659,13 @@ async def on_member_join(member):
                 plik = discord.File(obraz, filename="powitanie.png")
             except Exception as e:
                 print(f"[Powitanie] Błąd grafiki: {e}")
-        await kanal_powitan.send(random.choice(powitania), file=plik)
+        tekst = random.choice(powitania)
+        if OKRES_PROBNY_GODZ:
+            tekst += f"\n-# 🔗 Linki możesz wrzucać po {OKRES_PROBNY_GODZ} h na serwerze – zajrzyj do regulaminu."
+        await kanal_powitan.send(tekst, file=plik)
 
     await wyslij_log(embed_uzytkownika("📥 Nowy użytkownik", discord.Color.green(), member))
+    await sprawdz_swieze_konto(member)
 
 
 @bot.event
@@ -784,6 +790,8 @@ async def on_message(message):
     if message.author.bot or not message.guild:
         return
     if await automoderacja(message):
+        return
+    if await okres_probny(message):
         return
     teraz_lok = datetime.now(STREFA)
     aktywnosc_wiadomosci[(teraz_lok.date().isoformat(), teraz_lok.hour)] += 1
@@ -1926,6 +1934,9 @@ async def on_interaction(interaction: discord.Interaction):
         await klik_wydarzenia(interaction, cid.split(":")[1])
     elif cid.startswith("losowanie:"):
         await klik_losowania(interaction)
+    elif cid.startswith("swieze:"):
+        _, akcja, uid = cid.split(":")
+        await klik_swiezego_konta(interaction, akcja, int(uid))
 
 
 async def klik_roli(interaction, rola_id):
@@ -2120,6 +2131,141 @@ async def kary(ctx, osoba: discord.Member = None):
     embed = discord.Embed(title="📋 Ostatnie kary" + (f" – {osoba.display_name}" if osoba else ""),
                           description="\n".join(linie), color=discord.Color.orange())
     await ctx.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+
+# ================= OKRES PRÓBNY I ŚWIEŻE KONTA =================
+# Nowe osoby przez pierwsze OKRES_PROBNY_GODZ godzin nie mogą wrzucać linków (pisać, wrzucać obrazki mogą normalnie).
+
+WZOR_LINKU = re.compile(
+    r"(https?://\S+|www\.\S+|\b[\w-]+(?:\.[\w-]+)*\.(?:com|pl|net|org|io|be|tv|gg|ly|me|xyz|ru|de|eu|info|app|link|to|co|cc|us|uk|fm)\b(?:/\S*)?)",
+    re.IGNORECASE)
+POWOD_PROBNY = "Link w okresie próbnym"
+
+
+def w_okresie_probnym(member):
+    """Zwraca liczbę godzin do końca okresu próbnego (0 = już po)."""
+    if not OKRES_PROBNY_GODZ or not isinstance(member, discord.Member) or not member.joined_at:
+        return 0
+    if str(member.id) in meta(wczytaj_baze()).get("zaufani", []):
+        return 0
+    zostalo = member.joined_at + timedelta(hours=OKRES_PROBNY_GODZ) - discord.utils.utcnow()
+    return max(0, zostalo.total_seconds() / 3600)
+
+
+async def okres_probny(message):
+    """True, jeśli wiadomość z linkiem od nowej osoby została usunięta."""
+    autor = message.author
+    if not isinstance(autor, discord.Member):
+        return False
+    uprawnienia = autor.guild_permissions
+    if uprawnienia.administrator or uprawnienia.manage_messages or uprawnienia.moderate_members:
+        return False
+    tresc = message.content
+    if not tresc or any(z in tresc.lower() for z in ZAKAZANE_LINKI):  # zaproszenia obsługuje system reklam
+        return False
+    linki = WZOR_LINKU.findall(tresc)
+    if not linki:
+        return False
+    zostalo = w_okresie_probnym(autor)
+    if not zostalo:
+        return False
+
+    await usun_po_cichu([message])
+    dane = wczytaj_baze()
+    poprzednie = [k for k in kary_z_doby(dane, autor.id) if k["powod"] == POWOD_PROBNY]
+    minuty = 0
+    if poprzednie:
+        minuty = 30
+        try:
+            await autor.timeout(timedelta(minutes=minuty), reason=f"Automoderacja: {POWOD_PROBNY} (kolejny raz)")
+        except discord.HTTPException:
+            minuty = 0
+    zapisz_kare(dane, autor.id, "wyciszenie" if minuty else "upomnienie", POWOD_PROBNY, minuty)
+    zapisz_baze(dane)
+
+    godziny = max(1, round(zostalo))
+    if minuty:
+        tekst = f"🔇 {autor.mention}, linki są dostępne po {OKRES_PROBNY_GODZ} h na serwerze – wyciszenie na **{minuty} min**."
+    else:
+        tekst = (f"🔗 {autor.mention}, nowe osoby mogą wrzucać linki po {OKRES_PROBNY_GODZ} h na serwerze "
+                 f"(zostało ok. {godziny} h). Pisać możesz normalnie!")
+    await message.channel.send(tekst, delete_after=10, allowed_mentions=discord.AllowedMentions(users=True))
+
+    embed = discord.Embed(title="🔗 Link w okresie próbnym", color=discord.Color.orange(),
+                          description=f"{autor.mention} ({autor.name}) · na serwerze od <t:{int(autor.joined_at.timestamp())}:R>\n"
+                                      f"**Kanał:** {message.channel.mention}\n"
+                                      f"**Kara:** {'wyciszenie ' + str(minuty) + ' min' if minuty else 'upomnienie (1. raz)'}")
+    embed.add_field(name="Treść", value=przytnij(tresc, 900), inline=False)
+    embed.set_footer(text="!zaufany @osoba – zwalnia z okresu próbnego")
+    await wyslij_log(embed)
+    return True
+
+
+@bot.command()
+@commands.has_permissions(moderate_members=True)
+async def zaufany(ctx, osoba: discord.Member):
+    """Zwalnia osobę z okresu próbnego (może od razu wrzucać linki)."""
+    dane = wczytaj_baze()
+    zaufani = meta(dane).setdefault("zaufani", [])
+    if str(osoba.id) not in zaufani:
+        zaufani.append(str(osoba.id))
+        del zaufani[:-500]
+        zapisz_baze(dane)
+    await ctx.send(f"✅ {osoba.mention} może już wrzucać linki.", allowed_mentions=discord.AllowedMentions.none())
+
+
+def przyciski_swiezego(uid, wylaczone=False):
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(label="Wyrzuć", emoji="👢", custom_id=f"swieze:kick:{uid}",
+                                    style=discord.ButtonStyle.secondary, disabled=wylaczone))
+    view.add_item(discord.ui.Button(label="Zbanuj", emoji="🔨", custom_id=f"swieze:ban:{uid}",
+                                    style=discord.ButtonStyle.danger, disabled=wylaczone))
+    return view
+
+
+async def sprawdz_swieze_konto(member):
+    if not SWIEZE_KONTO_DNI or member.bot:
+        return
+    wiek = discord.utils.utcnow() - member.created_at
+    if wiek >= timedelta(days=SWIEZE_KONTO_DNI):
+        return
+    if wiek < timedelta(days=1):
+        ile = f"{max(1, int(wiek.total_seconds() // 3600))} h"
+    else:
+        ile = f"{wiek.days} dni"
+    embed = discord.Embed(title="⚠️ Świeże konto na serwerze", color=discord.Color.gold(),
+                          description=f"{member.mention} ({member.name})\n"
+                                      f"Konto Discord założone **{ile} temu** (<t:{int(member.created_at.timestamp())}:f>).\n"
+                                      "Bot nikogo nie karze sam – zdecyduj, czy coś zrobić.")
+    embed.set_thumbnail(url=member.display_avatar.url)
+    await wyslij_log(embed, view=przyciski_swiezego(member.id))
+
+
+async def klik_swiezego_konta(interaction, akcja, uid):
+    guild = interaction.guild
+    uprawnienia = interaction.user.guild_permissions
+    if (akcja == "kick" and not uprawnienia.kick_members) or (akcja == "ban" and not uprawnienia.ban_members):
+        await interaction.response.send_message("⛔ Nie masz uprawnień do tej akcji.", ephemeral=True)
+        return
+    powod = f"Świeże konto – decyzja: {interaction.user}"
+    try:
+        if akcja == "ban":
+            await guild.ban(discord.Object(id=uid), reason=powod, delete_message_seconds=3600)
+            wynik = f"🔨 Zbanowany przez {interaction.user.mention}"
+        else:
+            czlonek = guild.get_member(uid)
+            if czlonek is None:
+                await interaction.response.send_message("Tej osoby już nie ma na serwerze.", ephemeral=True)
+                return
+            await czlonek.kick(reason=powod)
+            wynik = f"👢 Wyrzucony przez {interaction.user.mention}"
+    except discord.HTTPException as e:
+        await interaction.response.send_message(f"⚠️ Nie udało się: {e}", ephemeral=True)
+        return
+    embed = interaction.message.embeds[0] if interaction.message.embeds else discord.Embed()
+    embed.add_field(name="Decyzja", value=wynik, inline=False)
+    await interaction.response.edit_message(embed=embed, view=przyciski_swiezego(uid, wylaczone=True))
 
 
 # ================= KOPIA BAZY I AKTUALIZACJE =================
@@ -2725,7 +2871,9 @@ async def reg(ctx):
         "• **CAPSLOCK** – najpierw upomnienie, za trzecim razem w ciągu doby wyciszenie\n"
         f"Kara to **wyciszenie**: {', '.join(f'{m} min' if m < 60 else f'{m // 60} h' for m in am['wyciszenia_min'])} "
         "– kolejne w ciągu doby trwają dłużej.\n"
-        "• **Reklamy** – wiadomość znika, a po **3 ostrzeżeniach** jest wyciszenie na 1 h."))
+        "• **Reklamy** – wiadomość znika, a po **3 ostrzeżeniach** jest wyciszenie na 1 h."
+        + (f"\n• **Okres próbny** – przez pierwsze **{OKRES_PROBNY_GODZ} h** na serwerze nie można wrzucać linków "
+           "(pisać i wrzucać obrazki możesz od razu)." if OKRES_PROBNY_GODZ else "")))
 
     bot_info = discord.Embed(title="🤖 Bot, XP i komendy", color=0x5865F2, description=(
         "📈 **Rangi** – XP za pisanie i rozmowy na kanałach głosowych, bot sam nadaje wyższe rangi.\n"
