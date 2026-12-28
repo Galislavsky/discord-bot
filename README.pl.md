@@ -43,6 +43,8 @@ Wielofunkcyjny bot na Discorda napisany w Pythonie z użyciem [discord.py](https
 **Automoderacja**
 - flood, powtarzanie wiadomości, masowe oznaczanie i CAPSLOCK usuwane automatycznie
 - coraz dłuższe wyciszenia w ciągu doby (5 min → 30 min → 2 h, do ustawienia); moderatorzy są pomijani
+- 24-godzinny okres próbny dla nowych osób: linki są usuwane (druga próba = wyciszenie na 30 min), `!zaufany` zwalnia wcześniej
+- alert na kanale logów, gdy wejdzie konto młodsze niż 7 dni, z przyciskami Wyrzuć / Zbanuj
 - `/wycisz`, `/odcisz`, `/kary` – ręczne wyciszenia i historia kar (widoczna też w panelu admina na stronie)
 
 **Utrzymanie**
