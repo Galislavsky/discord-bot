@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from html import escape as html_escape
 from collections import defaultdict, deque
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
@@ -88,6 +89,7 @@ PODSUMOWANIE_TYGODNIA = CFG.get("podsumowanie_tygodnia", True)  # niedziela wiec
 PORT_API = CFG.get("port_api", 8765)  # lokalne API dla strony (tylko 127.0.0.1)
 OKRES_PROBNY_GODZ = CFG.get("okres_probny_godz", 24)  # przez tyle godzin od wejścia nowa osoba nie wrzuca linków
 SWIEZE_KONTO_DNI = CFG.get("swieze_konto_dni", 7)    # alert na logach, gdy konto Discord jest młodsze
+XP_POWITANIE = CFG.get("xp_powitanie", 10)  # raz dziennie za pierwsze „Przywitaj się”
 XP_STARBOARD = CFG.get("xp_starboard", 50)  # bonus dla autora wiadomości, która trafi na tablicę najlepszych
 KOPIA_W_DM = CFG.get("kopia_w_dm", True)  # co poniedziałek spakowana baza w prywatnej wiadomości do właściciela
 AUTOMOD = {
@@ -473,6 +475,8 @@ async def ogloszenie_live(kanal, link, tytul=None, gra=None, miniatura=None):
 
 
 twitch_token = {"wartosc": None, "wygasa": 0}
+# Stan dla sekcji twórcy na stronie (API /tworca) – trzymany w pamięci, odświeżany przez pętle
+stan_tworcy = {"twitch": {"live": False}, "youtube": []}
 
 
 async def token_twitch(session):
@@ -512,7 +516,11 @@ async def sprawdz_twitch():
 
         stream = d["data"][0] if d.get("data") else None
         if not stream:
+            stan_tworcy["twitch"] = {"live": False}
             return
+        stan_tworcy["twitch"] = {"live": True, "tytul": stream.get("title"), "gra": stream.get("game_name"),
+                                 "widzowie": stream.get("viewer_count"), "od": stream.get("started_at"),
+                                 "miniatura": stream["thumbnail_url"].replace("{width}", "640").replace("{height}", "360")}
 
         dane = wczytaj_baze()
         m = meta(dane)
@@ -554,6 +562,10 @@ async def sprawdz_youtube():
         ]
         if not filmy:
             return
+        stan_tworcy["youtube"] = [
+            {"id": e.find("yt:videoId", ns).text, "tytul": e.find("atom:title", ns).text,
+             "data": (e.find("atom:published", ns).text or "")[:10]}
+            for e in root.findall("atom:entry", ns)[:3]]
 
         dane = wczytaj_baze()
         m = meta(dane)
@@ -585,6 +597,39 @@ async def przed_ogloszeniami():
 
 
 # ================= EVENTY I LOGI =================
+
+def transkrypt_html(kanal, wiadomosci):
+    """Czytelny zapis ticketu: strona HTML z awatarami, godzinami, obrazkami i załącznikami."""
+    wiersze = []
+    for m in wiadomosci:
+        czas = m.created_at.astimezone(STREFA).strftime("%d.%m.%Y %H:%M")
+        tresc = html_escape(m.content or "").replace("\n", "<br>")
+        dodatki = ""
+        for z in m.attachments:
+            if (z.content_type or "").startswith("image/"):
+                dodatki += f'<a href="{html_escape(z.url)}"><img class="obraz" src="{html_escape(z.url)}" alt=""></a>'
+            else:
+                dodatki += f'<div class="plik">📎 <a href="{html_escape(z.url)}">{html_escape(z.filename)}</a></div>'
+        for e in m.embeds:
+            if e.title or e.description:
+                dodatki += (f'<div class="embed"><b>{html_escape(e.title or "")}</b>'
+                            f'<div>{html_escape(e.description or "").replace(chr(10), "<br>")}</div></div>')
+        bot_znak = ' <span class="bot">BOT</span>' if m.author.bot else ""
+        wiersze.append(
+            f'<div class="wiad"><img class="awatar" src="{html_escape(m.author.display_avatar.url)}" alt="">'
+            f'<div><div class="naglowek"><b>{html_escape(m.author.display_name)}</b>{bot_znak}'
+            f'<span class="czas">{czas}</span></div><div class="tresc">{tresc}</div>{dodatki}</div></div>')
+    return f"""<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8"><title>{html_escape(kanal.name)}</title>
+<style>body{{background:#313338;color:#dbdee1;font:15px/1.45 system-ui,sans-serif;margin:0;padding:24px}}
+h1{{font-size:18px;margin:0 0 4px}}p.info{{color:#949ba4;margin:0 0 20px}}.wiad{{display:flex;gap:14px;padding:8px 0}}
+.awatar{{width:40px;height:40px;border-radius:50%;flex:none}}.naglowek b{{color:#f2f3f5}}.czas{{color:#949ba4;font-size:12px;margin-left:8px}}
+.bot{{background:#5865f2;color:#fff;font-size:10px;padding:1px 5px;border-radius:3px;margin-left:6px}}
+.tresc{{white-space:normal;word-wrap:break-word}}.obraz{{max-width:420px;max-height:320px;border-radius:6px;margin-top:6px;display:block}}
+.embed{{border-left:4px solid #5865f2;background:#2b2d31;padding:8px 12px;border-radius:4px;margin-top:6px;max-width:520px}}
+.plik a,a{{color:#00a8fc}}</style></head><body>
+<h1>🎫 {html_escape(kanal.name)}</h1><p class="info">Wiadomości: {len(wiadomosci)} · zapisano {datetime.now(STREFA):%d.%m.%Y %H:%M}</p>
+{"".join(wiersze)}</body></html>"""
+
 
 async def wyslij_log(embed, **kwargs):
     kanal = bot.get_channel(ID_KANALU_LOGOW)
@@ -618,6 +663,7 @@ async def on_voice_state_update(member, before, after):
         )
         dane = wczytaj_baze()
         meta(dane).setdefault("jtc", []).append(nowy_kanal.id)
+        meta(dane).setdefault("jtc_wlasciciele", {})[str(nowy_kanal.id)] = member.id
         p = profil_uzytkownika(dane, member.id)
         p["pokoje"] = p.get("pokoje", 0) + 1
         nowe = przyznaj_odznaki(dane, member.id)
@@ -625,6 +671,7 @@ async def on_voice_state_update(member, before, after):
         await oglos_odznaki(member.id, nowe)
         try:
             await member.move_to(nowy_kanal)
+            await nowy_kanal.send(embed=embed_pokoju(nowy_kanal, member.id), view=przyciski_pokoju())
         except discord.HTTPException:
             await nowy_kanal.delete()
 
@@ -638,7 +685,20 @@ async def on_voice_state_update(member, before, after):
             except discord.NotFound:
                 pass
             lista_jtc.remove(before.channel.id)
+            meta(dane).get("jtc_wlasciciele", {}).pop(str(before.channel.id), None)
             zapisz_baze(dane)
+        elif (before.channel.id in lista_jtc and before.channel != after.channel
+              and meta(dane).get("jtc_wlasciciele", {}).get(str(before.channel.id)) == member.id):
+            # Właściciel wyszedł, ale ktoś został – pokój przejmuje pierwsza osoba na kanale
+            nastepca = next((m for m in before.channel.members if not m.bot), None)
+            if nastepca:
+                meta(dane)["jtc_wlasciciele"][str(before.channel.id)] = nastepca.id
+                zapisz_baze(dane)
+                try:
+                    await before.channel.send(f"👑 {nastepca.mention} przejmuje pokój – panel sterowania jest wyżej.",
+                                              allowed_mentions=discord.AllowedMentions(users=True))
+                except discord.HTTPException:
+                    pass
 
 
 @bot.event
@@ -662,7 +722,7 @@ async def on_member_join(member):
         tekst = random.choice(powitania)
         if OKRES_PROBNY_GODZ:
             tekst += f"\n-# 🔗 Linki możesz wrzucać po {OKRES_PROBNY_GODZ} h na serwerze – zajrzyj do regulaminu."
-        await kanal_powitan.send(tekst, file=plik)
+        await kanal_powitan.send(tekst, file=plik, view=przycisk_powitania(member.id))
 
     await wyslij_log(embed_uzytkownika("📥 Nowy użytkownik", discord.Color.green(), member))
     await sprawdz_swieze_konto(member)
@@ -1475,14 +1535,20 @@ class ZamknijTicket(discord.ui.View):
             tresc += "".join(f" [załącznik: {z.url}]" for z in msg.attachments)
             tresc += "".join(f" [embed: {e.description}]" for e in msg.embeds if e.description)
             linie.append(f"[{czas}] {msg.author}: {tresc}")
+        wiadomosci = [m async for m in kanal.history(limit=None, oldest_first=True)]
         transkrypt = discord.File(io.BytesIO("\n".join(linie).encode("utf-8")), filename=f"{kanal.name}.txt")
+        strona = discord.File(io.BytesIO(transkrypt_html(kanal, wiadomosci).encode("utf-8")), filename=f"{kanal.name}.html")
 
         wlasciciel_id = wlasciciel_ticketu(kanal)
-        log = discord.Embed(title="🔒 Zamknięto ticket", color=discord.Color.dark_gray())
+        osoby = {m.author.id for m in wiadomosci if not m.author.bot}
+        log = discord.Embed(title="🔒 Zamknięto ticket", color=discord.Color.dark_gray(),
+                            description="Pełna rozmowa w załączniku – plik **.html** otwórz w przeglądarce.")
         log.add_field(name="Ticket", value=kanal.name, inline=True)
         log.add_field(name="Zgłaszający", value=f"<@{wlasciciel_id}>" if wlasciciel_id else "?", inline=True)
         log.add_field(name="Zamknął", value=interaction.user.mention, inline=True)
-        await wyslij_log(log, file=transkrypt)
+        log.add_field(name="Otwarty", value=f"<t:{int(kanal.created_at.timestamp())}:f> (<t:{int(kanal.created_at.timestamp())}:R>)", inline=True)
+        log.add_field(name="Wiadomości", value=f"{len(wiadomosci)} · osób: {len(osoby)}", inline=True)
+        await wyslij_log(log, files=[strona, transkrypt])
 
         await asyncio.sleep(5)
         try:
@@ -1934,6 +2000,10 @@ async def on_interaction(interaction: discord.Interaction):
         await klik_wydarzenia(interaction, cid.split(":")[1])
     elif cid.startswith("losowanie:"):
         await klik_losowania(interaction)
+    elif cid.startswith("pokoj:"):
+        await klik_pokoju(interaction, cid.split(":")[1])
+    elif cid.startswith("przywitaj:"):
+        await klik_powitania(interaction, int(cid.split(":")[1]))
     elif cid.startswith("swieze:"):
         _, akcja, uid = cid.split(":")
         await klik_swiezego_konta(interaction, akcja, int(uid))
@@ -2132,6 +2202,169 @@ async def kary(ctx, osoba: discord.Member = None):
                           description="\n".join(linie), color=discord.Color.orange())
     await ctx.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
+
+
+
+# ================= PANEL STEROWANIA POKOJEM (JOIN-TO-CREATE) =================
+
+def wlasciciel_pokoju(kanal_id):
+    return meta(wczytaj_baze()).get("jtc_wlasciciele", {}).get(str(kanal_id))
+
+
+def embed_pokoju(kanal, wlasciciel_id):
+    zablokowany = kanal.overwrites_for(kanal.guild.default_role).connect is False
+    embed = discord.Embed(title="🏠 Panel pokoju", color=discord.Color.blurple(),
+                          description=f"👑 Właściciel: <@{wlasciciel_id}>\n"
+                                      f"{'🔒 Zablokowany – nikt nowy nie wejdzie' if zablokowany else '🔓 Otwarty'}\n"
+                                      f"👥 Limit: {kanal.user_limit or 'brak'}")
+    embed.set_footer(text="Przyciski działają tylko dla właściciela pokoju")
+    return embed
+
+
+def przyciski_pokoju():
+    view = discord.ui.View(timeout=None)
+    for cid, emoji, nazwa, styl in (("zamek", "🔒", "Zablokuj / odblokuj", discord.ButtonStyle.secondary),
+                                    ("limit", "👥", "Limit osób", discord.ButtonStyle.secondary),
+                                    ("nazwa", "✏️", "Zmień nazwę", discord.ButtonStyle.secondary),
+                                    ("wyrzuc", "👢", "Wyrzuć", discord.ButtonStyle.danger),
+                                    ("przekaz", "👑", "Przekaż pokój", discord.ButtonStyle.primary)):
+        view.add_item(discord.ui.Button(label=nazwa, emoji=emoji, custom_id=f"pokoj:{cid}", style=styl))
+    return view
+
+
+class OknoPokoju(discord.ui.Modal):
+    def __init__(self, kanal, rodzaj, wiadomosc):
+        super().__init__(title="Limit osób w pokoju" if rodzaj == "limit" else "Nowa nazwa pokoju")
+        self.kanal, self.rodzaj, self.wiadomosc = kanal, rodzaj, wiadomosc
+        if rodzaj == "limit":
+            self.pole = discord.ui.TextInput(label="Ile osób (0 = bez limitu, maks. 99)", max_length=2,
+                                             default=str(kanal.user_limit or 0))
+        else:
+            self.pole = discord.ui.TextInput(label="Nazwa", max_length=90, default=kanal.name)
+        self.add_item(self.pole)
+
+    async def on_submit(self, interaction):
+        wartosc = str(self.pole.value).strip()
+        try:
+            if self.rodzaj == "limit":
+                if not wartosc.isdigit() or int(wartosc) > 99:
+                    await interaction.response.send_message("⚠️ Podaj liczbę od 0 do 99.", ephemeral=True)
+                    return
+                await self.kanal.edit(user_limit=int(wartosc))
+                tekst = f"👥 Limit: **{int(wartosc) or 'brak'}**"
+            else:
+                if not wartosc:
+                    await interaction.response.send_message("⚠️ Nazwa nie może być pusta.", ephemeral=True)
+                    return
+                await self.kanal.edit(name=wartosc[:90])
+                tekst = f"✏️ Nowa nazwa: **{wartosc[:90]}**"
+        except discord.HTTPException:
+            await interaction.response.send_message(
+                "⚠️ Discord pozwala zmieniać nazwę kanału tylko 2 razy na 10 minut – spróbuj za chwilę.", ephemeral=True)
+            return
+        await interaction.response.send_message(tekst, ephemeral=True)
+        await odswiez_panel(self.kanal, self.wiadomosc)
+
+
+async def odswiez_panel(kanal, wiadomosc):
+    try:
+        await wiadomosc.edit(embed=embed_pokoju(kanal, wlasciciel_pokoju(kanal.id)))
+    except (discord.HTTPException, AttributeError):
+        pass
+
+
+async def klik_pokoju(interaction, akcja):
+    kanal = interaction.channel
+    wlasciciel = wlasciciel_pokoju(getattr(kanal, "id", 0))
+    if wlasciciel is None:
+        await interaction.response.send_message("Ten pokój nie ma już panelu.", ephemeral=True)
+        return
+    if interaction.user.id != wlasciciel and not interaction.user.guild_permissions.manage_channels:
+        await interaction.response.send_message("⛔ Tylko właściciel pokoju może tym sterować.", ephemeral=True)
+        return
+    obecni = [m for m in kanal.members if not m.bot and m.id != interaction.user.id]
+
+    if akcja == "zamek":
+        zablokowany = kanal.overwrites_for(kanal.guild.default_role).connect is False
+        await kanal.set_permissions(kanal.guild.default_role, connect=None if zablokowany else False)
+        if not zablokowany:  # osoby, które już są w pokoju, mogą wrócić po rozłączeniu
+            for m in kanal.members:
+                if not m.bot:
+                    await kanal.set_permissions(m, connect=True)
+        await interaction.response.send_message("🔓 Pokój otwarty." if zablokowany else
+                                                "🔒 Pokój zablokowany – nikt nowy nie wejdzie.", ephemeral=True)
+        await odswiez_panel(kanal, interaction.message)
+    elif akcja in ("limit", "nazwa"):
+        await interaction.response.send_modal(OknoPokoju(kanal, akcja, interaction.message))
+    elif akcja in ("wyrzuc", "przekaz"):
+        if not obecni:
+            await interaction.response.send_message("W pokoju nie ma nikogo poza Tobą.", ephemeral=True)
+            return
+        wybor = discord.ui.Select(placeholder="Wybierz osobę", options=[
+            discord.SelectOption(label=m.display_name[:100], value=str(m.id)) for m in obecni[:25]])
+
+        async def wybrano(inter):
+            osoba = kanal.guild.get_member(int(wybor.values[0]))
+            if osoba is None:
+                await inter.response.send_message("Tej osoby już tu nie ma.", ephemeral=True)
+                return
+            if akcja == "wyrzuc":
+                await kanal.set_permissions(osoba, connect=False)
+                if osoba.voice and osoba.voice.channel == kanal:
+                    await osoba.move_to(None)
+                await inter.response.edit_message(content=f"👢 {osoba.display_name} wyrzucony(a) z pokoju i nie wróci.", view=None)
+            else:
+                dane = wczytaj_baze()
+                meta(dane).setdefault("jtc_wlasciciele", {})[str(kanal.id)] = osoba.id
+                zapisz_baze(dane)
+                await inter.response.edit_message(content=f"👑 Pokój należy teraz do {osoba.display_name}.", view=None)
+                await kanal.send(f"👑 {osoba.mention} jest teraz właścicielem pokoju.",
+                                 allowed_mentions=discord.AllowedMentions(users=True))
+                await odswiez_panel(kanal, interaction.message)
+
+        wybor.callback = wybrano
+        widok = discord.ui.View(timeout=120)
+        widok.add_item(wybor)
+        await interaction.response.send_message("Kogo wyrzucić?" if akcja == "wyrzuc" else "Komu przekazać pokój?",
+                                                view=widok, ephemeral=True)
+
+
+# ================= PRZYCISK „PRZYWITAJ SIĘ” =================
+
+POZDROWIENIA = ["👋 {kto} wita {nowy} na serwerze!", "🎉 {kto} mówi: cześć {nowy}, fajnie, że jesteś!",
+                "🙌 {kto} macha do {nowy} – rozgość się!", "😄 {kto}: siema {nowy}, wbijaj na voice!"]
+powitania_kliki = set()  # (kto, nowy) – żeby jedna osoba witała drugą tylko raz
+
+
+def przycisk_powitania(nowy_id):
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(label="Przywitaj się", emoji="👋", custom_id=f"przywitaj:{nowy_id}",
+                                    style=discord.ButtonStyle.secondary))
+    return view
+
+
+async def klik_powitania(interaction, nowy_id):
+    kto = interaction.user
+    if kto.id == nowy_id:
+        await interaction.response.send_message("😄 Witamy Cię! Ten przycisk jest dla innych.", ephemeral=True)
+        return
+    if (kto.id, nowy_id) in powitania_kliki:
+        await interaction.response.send_message("Już się przywitałeś(-aś) 👍", ephemeral=True)
+        return
+    powitania_kliki.add((kto.id, nowy_id))
+    tekst = random.choice(POZDROWIENIA).format(kto=kto.mention, nowy=f"<@{nowy_id}>")
+    dane = wczytaj_baze()
+    p = profil_uzytkownika(dane, kto.id)
+    dzis = datetime.now(STREFA).date().isoformat()
+    bonus = ""
+    if XP_POWITANIE and p.get("powitanie_xp") != dzis and isinstance(kto, discord.Member) and not bez_xp(kto):
+        p["powitanie_xp"] = dzis
+        dodaj_xp(dane, kto.id, XP_POWITANIE)
+        bonus = f" (+{XP_POWITANIE} XP za pierwsze powitanie dziś)"
+    zapisz_baze(dane)
+    await interaction.response.send_message(tekst, allowed_mentions=discord.AllowedMentions(users=True))
+    if bonus:
+        await interaction.followup.send(f"Dzięki za miłe przyjęcie!{bonus}", ephemeral=True)
 
 
 # ================= OKRES PRÓBNY I ŚWIEŻE KONTA =================
@@ -2802,6 +3035,8 @@ async def aktualizuj_starboard(payload):
     wpis = wpisy.get(str(wiad.id))
     naglowek = f"{GWIAZDKA} **{gwiazdki}** · {kanal.mention}"
     if wpis:
+        wpis["gwiazdki"] = gwiazdki
+        zapisz_baze(dane)
         try:
             post = await tablica.fetch_message(wpis["post"])
             await post.edit(content=naglowek)
@@ -2817,7 +3052,10 @@ async def aktualizuj_starboard(payload):
         embed.set_image(url=obraz)
     embed.add_field(name="Oryginał", value=f"[Przejdź do wiadomości]({wiad.jump_url})")
     post = await tablica.send(naglowek, embed=embed)
-    wpisy[str(wiad.id)] = {"post": post.id, "autor": wiad.author.id}
+    wpisy[str(wiad.id)] = {"post": post.id, "autor": wiad.author.id, "gwiazdki": gwiazdki,
+                           "tresc": wiad.content[:1000], "kanal": kanal.name, "obraz": bool(obraz),
+                           "data": wiad.created_at.astimezone(STREFA).isoformat(timespec="minutes"),
+                           "link": wiad.jump_url}
     if len(wpisy) > 1000:
         for k in list(wpisy)[:-1000]:
             del wpisy[k]
@@ -2935,6 +3173,26 @@ async def api_ostrzezenia(request):
     return odpowiedz({"ostrzezenia": {k: v for k, v in meta(dane).get("ostrzezenia", {}).items() if v}})
 
 
+async def api_voice(request):
+    """Kto teraz siedzi na publicznych kanałach głosowych."""
+    kanaly = []
+    for guild in bot.guilds:
+        for k in guild.voice_channels:
+            if not k.permissions_for(guild.default_role).view_channel:
+                continue  # ukryte kanały (np. prywatne studio) nie trafiają na stronę
+            osoby = [{"id": str(m.id), "nazwa": m.display_name, "avatar": m.display_avatar.replace(size=64).url,
+                      "wyciszony": bool(m.voice and (m.voice.self_mute or m.voice.mute)),
+                      "stream": bool(m.voice and m.voice.self_stream)}
+                     for m in k.members if not m.bot]
+            if osoby:
+                kanaly.append({"nazwa": k.name, "osoby": osoby})
+    return odpowiedz({"kanaly": kanaly})
+
+
+async def api_tworca(request):
+    return odpowiedz({"twitch_login": TWITCH_LOGIN, "youtube_kanal": YOUTUBE_CHANNEL_ID, **stan_tworcy})
+
+
 async def api_kary(request):
     return odpowiedz({"kary": meta(wczytaj_baze()).get("kary", [])[-50:][::-1]})
 
@@ -2951,6 +3209,8 @@ async def uruchom_api():
     app.router.add_get("/ostrzezenia", api_ostrzezenia)
     app.router.add_post("/ostrzezenia", api_ostrzezenia)
     app.router.add_get("/kary", api_kary)
+    app.router.add_get("/voice", api_voice)
+    app.router.add_get("/tworca", api_tworca)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     try:
@@ -3017,7 +3277,8 @@ async def reg(ctx):
            "i głosuj 👍 / 👎 pod pomysłami innych.\n" if meta(wczytaj_baze()).get("propozycje_kanal") else "")
         + 
         "📅 **Podsumowanie tygodnia** – w niedzielę wieczorem: kto najwięcej pisał, siedział na voice i zdobył XP.\n"
-        + (f"🏠 **Własny pokój** – wejdź na <#{ID_KANALU_JTC}>, a bot utworzy Twój kanał głosowy." if ID_KANALU_JTC else "")
+        + (f"🏠 **Własny pokój** – wejdź na <#{ID_KANALU_JTC}>, a bot utworzy Twój kanał głosowy. W czacie pokoju "
+           "masz panel: zablokuj, limit osób, nazwa, wyrzuć, przekaż." if ID_KANALU_JTC else "")
         + (f"\n\n🌐 **Strona serwera: {STRONA}**\nRankingi, profile z odznakami, wydarzenia i mapa aktywności. "
            "Po **zalogowaniu przez Discord** ustawisz urodziny albo ukryjesz się w rankingu." if STRONA else "")))
     zycie.set_footer(text="Dołączenie do serwera oznacza akceptację regulaminu.")
