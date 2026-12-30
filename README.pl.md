@@ -39,6 +39,9 @@ Wielofunkcyjny bot na Discorda napisany w Pythonie z użyciem [discord.py](https
 - `/wydarzenie` – wydarzenie z przyciskami „Będę / Może”, listą zapisanych i przypomnieniem z oznaczeniem 15 minut przed startem; nadchodzące wydarzenia widać też na stronie
 - `/losowanie` – losowanie z przyciskiem, opcjonalnym minimum XP, kilkoma zwycięzcami i `!reroll`
 - forum propozycji (`!propozycje`): pod każdym nowym postem 👍/👎 i tag „Nowa”; administracja odpowiada komendą `/status` (w realizacji / przyjęta / odrzucona), odrzucone posty są zamykane
+- pokoje Join-to-Create z panelem sterowania w czacie pokoju: zablokuj, limit osób, zmiana nazwy, wyrzuć, przekaż – gdy właściciel wychodzi, pokój przejmuje następna osoba
+- przycisk „👋 Przywitaj się” pod każdym powitaniem (mały bonus XP raz dziennie)
+- zapis ticketów jako czytelna strona HTML (awatary, godziny, obrazki) plus kopia .txt
 - `!starboard` – kanał najlepszych wiadomości: wiadomości z 5× ⭐ trafiają tam automatycznie, a autor dostaje bonus XP
 
 **Automoderacja**
