@@ -41,6 +41,9 @@ It combines a leveling system, moderation, tickets, music and automatic notifica
 - `/wydarzenie` – event with “Going / Maybe” buttons, attendee list and a reminder pinging attendees 15 minutes before; upcoming events are also shown on the website
 - `/losowanie` – giveaway with a join button, optional minimum XP, several winners and `!reroll`
 - suggestions forum (`!propozycje`): every new post gets 👍/👎 and a “New” tag; admins answer with `/status` (in progress / accepted / rejected), rejected posts are closed
+- Join-to-Create rooms with a control panel in the room chat: lock, member limit, rename, kick, hand over – the room passes to the next person when the owner leaves
+- “👋 Say hi” button under every welcome message (small XP bonus once a day)
+- ticket transcripts as a readable HTML page (avatars, timestamps, images) plus a .txt copy
 - `!starboard` – “hall of fame” channel: messages with 5× ⭐ are reposted there and the author gets bonus XP
 
 **Auto-moderation**
