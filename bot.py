@@ -298,10 +298,25 @@ async def on_ready():
     zaktualizuj_katalog_i_przyznaj_wstecz()
     await uzupelnij_historie_vip()
     for petla in (przypomnienie_bump, codzienny_mem, naliczaj_xp_voice, rotacja_statusu,
-                  rotacja_vip, sprawdz_twitch, sprawdz_youtube, zapisz_licznik_wiadomosci,
+                  rotacja_vip, sprawdz_twitch, sprawdz_youtube, sprawdz_youtube_live, zapisz_licznik_wiadomosci,
                   urodziny_petla, liczniki_kanalow, podsumowanie_tygodnia, kopia_tygodniowa, harmonogram):
         if not petla.is_running():
             petla.start()
+    bot.loop.create_task(przelicz_rangi())
+
+
+async def przelicz_rangi():
+    """Po starcie nadaje rangi, które się należą (np. po dodaniu nowych progów w configu)."""
+    dane = wczytaj_baze()
+    for guild in bot.guilds:
+        for uid, p in tylko_uzytkownicy(dane).items():
+            member = guild.get_member(int(uid))
+            if member and not member.bot:
+                try:
+                    await sprawdz_range(member, p.get("xp", 0))
+                except discord.HTTPException:
+                    pass
+                await asyncio.sleep(0.5)
 
 
 async def posprzataj_pokoje_jtc():
@@ -346,6 +361,10 @@ async def naliczaj_xp_voice():
         for vc in guild.voice_channels:
             if guild.afk_channel and vc.id == guild.afk_channel.id:
                 continue
+            aktywni = [m for m in vc.members if not m.bot and m.voice
+                       and not (m.voice.self_mute or m.voice.mute or m.voice.self_deaf or m.voice.deaf)]
+            if len(aktywni) < 2:
+                continue  # XP za voice tylko za rozmowę – samemu na kanale się nie nalicza
             for member in vc.members:
                 if member.bot or bez_xp(member):
                     continue
@@ -456,19 +475,26 @@ def kanal_ogloszen(zapasowy=None):
     return bot.get_channel(ID_KANALU_OGLOSZEN) or zapasowy
 
 
+def platforma_streamow():
+    """'youtube', 'twitch' albo 'oba' – ustawiane komendą !stream."""
+    return meta(wczytaj_baze()).get("platforma_streamow", "twitch")
+
+
 async def ogloszenie_film(kanal, link, tytul=None):
     tytul_txt = f"\n**{tytul}**" if tytul else ""
     await kanal.send(f"🎬 **Nowy film na YouTube!** <@&{ID_ROLI_YT}>{tytul_txt}\n\n{link}")
 
 
-async def ogloszenie_live(kanal, link, tytul=None, gra=None, miniatura=None):
+async def ogloszenie_live(kanal, link, tytul=None, gra=None, miniatura=None, platforma="twitch"):
     opis = ""
     if tytul:
         opis += f"**{tytul}**\n"
     if gra:
         opis += f"🎮 Gra: **{gra}**\n"
     opis += f"\n📺 **Oglądaj:** {link}"
-    embed = discord.Embed(title="🔴 Stream na żywo!", description=opis, color=0x9146FF, url=link)
+    kolor = 0xFF0000 if platforma == "youtube" else 0x9146FF
+    nazwa = "YouTube" if platforma == "youtube" else "Twitch"
+    embed = discord.Embed(title=f"🔴 Stream na żywo na {nazwa}!", description=opis, color=kolor, url=link)
     if miniatura:
         embed.set_image(url=miniatura)
     await kanal.send(content=f"<@&{ID_ROLI_TWITCH}>", embed=embed)
@@ -476,7 +502,26 @@ async def ogloszenie_live(kanal, link, tytul=None, gra=None, miniatura=None):
 
 twitch_token = {"wartosc": None, "wygasa": 0}
 # Stan dla sekcji twórcy na stronie (API /tworca) – trzymany w pamięci, odświeżany przez pętle
-stan_tworcy = {"twitch": {"live": False}, "youtube": []}
+stan_tworcy = {"twitch": {"live": False}, "youtube": [], "youtube_live": {"live": False}}
+NAGLOWKI_YT = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                             "Chrome/124.0 Safari/537.36", "Accept-Language": "pl,en;q=0.8",
+               "Cookie": "CONSENT=YES+cb; SOCS=CAI"}  # bez tego YouTube w UE pokazuje stronę zgody na cookies
+
+
+async def strona_youtube(session, url):
+    async with session.get(url, headers=NAGLOWKI_YT, timeout=aiohttp.ClientTimeout(total=20)) as r:
+        return await r.text() if r.status == 200 else ""
+
+
+def wyciagnij(wzor, tekst):
+    m = re.search(wzor, tekst)
+    return m.group(1) if m else None
+
+
+async def czy_transmisja(session, video_id):
+    """True, jeśli film to transmisja na żywo (trwająca, zaplanowana albo zapis po streamie)."""
+    html = await strona_youtube(session, f"https://www.youtube.com/watch?v={video_id}")
+    return '"isLiveContent":true' in html or '"isUpcoming":true' in html
 
 
 async def token_twitch(session):
@@ -496,7 +541,8 @@ async def token_twitch(session):
 
 @tasks.loop(minutes=2)
 async def sprawdz_twitch():
-    if not (TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET and TWITCH_LOGIN):
+    if not (TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET and TWITCH_LOGIN) or platforma_streamow() == "youtube":
+        stan_tworcy["twitch"] = {"live": False}
         return
     kanal = kanal_ogloszen()
     if not kanal:
@@ -585,9 +631,70 @@ async def sprawdz_youtube():
         zapisz_baze(dane)
 
         vid, tytul = nowe[0]
+        # Transmisja też trafia na listę filmów – ogłaszamy ją tylko raz, jako stream
+        async with aiohttp.ClientSession() as session:
+            if vid in m.get("yt_transmisje", []) or await czy_transmisja(session, vid):
+                return
         await ogloszenie_film(kanal, f"https://www.youtube.com/watch?v={vid}", tytul)
     except Exception as e:
         print(f"[YouTube] Błąd: {e}")
+
+
+@tasks.loop(minutes=2)
+async def sprawdz_youtube_live():
+    """Wykrywa transmisję na żywo na kanale YouTube (bez klucza API) i ogłasza ją jak stream z Twitcha."""
+    if not YOUTUBE_CHANNEL_ID.startswith("UC") or platforma_streamow() == "twitch":
+        stan_tworcy["youtube_live"] = {"live": False}
+        return
+    kanal = kanal_ogloszen()
+    try:
+        async with aiohttp.ClientSession() as session:
+            html = await strona_youtube(session, f"https://www.youtube.com/channel/{YOUTUBE_CHANNEL_ID}/live")
+    except Exception as e:
+        print(f"[YouTube live] Błąd: {e}")
+        return
+    vid = wyciagnij(r'<link rel="canonical" href="https://www\.youtube\.com/watch\?v=([\w-]{11})"', html)
+    na_zywo = bool(vid) and '"isLiveNow":true' in html
+    if not na_zywo:
+        stan_tworcy["youtube_live"] = {"live": False}
+        return
+    tytul = wyciagnij(r'<meta name="title" content="([^"]*)"', html) or wyciagnij(r'<title>(.*?) - YouTube</title>', html)
+    if tytul:
+        from html import unescape
+        tytul = unescape(tytul)
+    link = f"https://www.youtube.com/watch?v={vid}"
+    miniatura = f"https://i.ytimg.com/vi/{vid}/hqdefault_live.jpg"
+    stan_tworcy["youtube_live"] = {"live": True, "id": vid, "tytul": tytul, "link": link,
+                                   "miniatura": f"https://i.ytimg.com/vi/{vid}/mqdefault_live.jpg"}
+    dane = wczytaj_baze()
+    m = meta(dane)
+    transmisje = m.setdefault("yt_transmisje", [])
+    if vid in transmisje:
+        return  # tę transmisję już ogłosiliśmy
+    transmisje.insert(0, vid)
+    del transmisje[30:]
+    zapisz_baze(dane)
+    if kanal:
+        await ogloszenie_live(kanal, link, tytul, miniatura=miniatura, platforma="youtube")
+
+
+@sprawdz_youtube_live.before_loop
+async def przed_youtube_live():
+    await bot.wait_until_ready()
+
+
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def stream(ctx, platforma: str = ""):
+    """!stream youtube / twitch / oba – gdzie streamujesz (powiadomienia i karta na stronie)."""
+    platforma = platforma.lower()
+    if platforma not in ("youtube", "twitch", "oba"):
+        await ctx.send(f"Teraz: **{platforma_streamow()}**. Użycie: `!stream youtube`, `!stream twitch` albo `!stream oba`.")
+        return
+    dane = wczytaj_baze()
+    meta(dane)["platforma_streamow"] = platforma
+    zapisz_baze(dane)
+    await ctx.send(f"📺 Powiadomienia o streamach: **{platforma}**.")
 
 
 @sprawdz_twitch.before_loop
@@ -3190,7 +3297,9 @@ async def api_voice(request):
 
 
 async def api_tworca(request):
-    return odpowiedz({"twitch_login": TWITCH_LOGIN, "youtube_kanal": YOUTUBE_CHANNEL_ID, **stan_tworcy})
+    platforma = platforma_streamow()
+    return odpowiedz({"twitch_login": TWITCH_LOGIN if platforma != "youtube" else "",
+                      "youtube_kanal": YOUTUBE_CHANNEL_ID, "platforma": platforma, **stan_tworcy})
 
 
 async def api_kary(request):
@@ -3255,7 +3364,7 @@ async def reg(ctx):
            "(pisać i wrzucać obrazki możesz od razu)." if OKRES_PROBNY_GODZ else "")))
 
     bot_info = discord.Embed(title="🤖 Bot, XP i komendy", color=0x5865F2, description=(
-        "📈 **Rangi** – XP za pisanie i rozmowy na kanałach głosowych, bot sam nadaje wyższe rangi.\n"
+        "📈 **Rangi** – XP za pisanie i rozmowy na kanałach głosowych (liczy się, gdy rozmawiają min. 2 osoby), bot sam nadaje wyższe rangi – aż po 🏆 Legendę i 💎 Mistrza.\n"
         "🌟 **VIP** – 1. dnia miesiąca najaktywniejsza osoba z poprzedniego miesiąca dostaje rangę VIP.\n"
         "🏅 **Odznaki** – 12 odznak za aktywność, ogłaszanych na czacie.\n\n"
         f"👤 **{p}profil** – karta rangi: XP, ranga, miejsce w rankingu\n"
