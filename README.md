@@ -21,7 +21,8 @@ It combines a leveling system, moderation, tickets, music and automatic notifica
 ## Features
 
 **XP and ranks**
-- XP for chat messages (with a cooldown) and for time spent on voice channels
+- XP for chat messages (with a cooldown) and for talking on voice channels (counted only when at least 2 unmuted people are on the channel)
+- 7 ranks from Nowicjusz (1 000 XP) up to Mistrz (500 000 XP), granted automatically – also retroactively after new thresholds are added to the config
 - automatic role assignment when XP thresholds are reached
 - profile card rendered as an image (Pillow): avatar, rank, progress bar, leaderboard position
 - `!daily` bonus with a reward that grows with your streak
@@ -73,8 +74,8 @@ It combines a leveling system, moderation, tickets, music and automatic notifica
 - music playback with a queue, pause, skip and volume control (yt-dlp + FFmpeg)
 
 **Automatic notifications**
-- Twitch stream start (Twitch Helix API, app access token refreshed automatically)
-- new YouTube videos (RSS feed, no API key needed)
+- live streams on YouTube (the channel's live page is checked every 2 minutes, no API key needed) or on Twitch (Helix API, app access token refreshed automatically) – pick the platform with `!stream youtube|twitch|oba`
+- new YouTube videos (RSS feed, no API key needed) – a live stream is never announced a second time as a new video
 - daily meme and `/bump` reminders
 - `!aktualizacja` – server update announcements with a ping for an opt-in role
 - local HTTP API (127.0.0.1 only, shared token) used by the web panel to change settings, post announcements and adjust XP – the bot stays the only process writing the database
