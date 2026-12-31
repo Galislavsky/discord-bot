@@ -19,7 +19,8 @@ Wielofunkcyjny bot na Discorda napisany w Pythonie z użyciem [discord.py](https
 ## Funkcje
 
 **System XP i rang**
-- XP za wiadomości (z cooldownem) i za czas na kanałach głosowych
+- XP za wiadomości (z cooldownem) i za rozmowy na kanałach głosowych (liczone tylko, gdy na kanale są co najmniej 2 niewyciszone osoby)
+- 7 rang od Nowicjusza (1 000 XP) aż po Mistrza (500 000 XP), nadawanych automatycznie – także wstecz po dopisaniu nowych progów do configu
 - automatyczne nadawanie ról po przekroczeniu progów XP
 - karta profilu generowana jako obrazek (Pillow): avatar, ranga, pasek postępu, miejsce w rankingu
 - codzienny bonus `!daily` z rosnącą nagrodą za serię
@@ -71,8 +72,8 @@ Wielofunkcyjny bot na Discorda napisany w Pythonie z użyciem [discord.py](https
 - odtwarzanie muzyki z kolejką, pauzą, pomijaniem i regulacją głośności (yt-dlp + FFmpeg)
 
 **Automatyczne powiadomienia**
-- start transmisji na Twitchu (Twitch Helix API, token aplikacji odświeżany automatycznie)
-- nowe filmy na YouTube (kanał RSS, bez klucza API)
+- transmisje na żywo na YouTube (strona /live kanału sprawdzana co 2 minuty, bez klucza API) albo na Twitchu (Helix API, token aplikacji odświeżany automatycznie) – platformę wybiera się komendą `!stream youtube|twitch|oba`
+- nowe filmy na YouTube (kanał RSS, bez klucza API) – zakończona transmisja nie jest ogłaszana drugi raz jako nowy film
 - codzienny mem i przypomnienia o `/bump`
 - `!aktualizacja` – ogłoszenia o zmianach na serwerze z pingiem roli, którą członkowie wybierają sami
 - linki do opcjonalnego rankingu online ([discord-panel](https://github.com/Galislavsky/discord-panel)) w `!top`, `!ranking` i `!profil`
