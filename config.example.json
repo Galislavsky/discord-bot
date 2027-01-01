@@ -14,7 +14,8 @@
         "kategoria_ticketow": 0,
         "komendy": 0,
         "licznik_czlonkow": 0,
-        "licznik_online": 0
+        "licznik_online": 0,
+        "ai": 0
     },
     "role": {
         "nowy_uzytkownik": 0,
@@ -84,5 +85,11 @@
         "proces_strony": "discord-panel",
         "adres_strony": "http://127.0.0.1:8000"
     },
-    "xp_starboard": 50
+    "xp_starboard": 50,
+    "ai": {
+        "model": "claude-haiku-5-5",
+        "limit_dzienny": 50,
+        "limit_serwera": 1500,
+        "historia": 14
+    }
 }
