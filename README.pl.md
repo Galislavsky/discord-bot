@@ -55,6 +55,7 @@ Wielofunkcyjny bot na Discorda napisany w Pythonie z użyciem [discord.py](https
 **Utrzymanie**
 - co tydzień spakowana kopia bazy w prywatnej wiadomości do właściciela (`!kopia` wysyła od razu) – kopia poza VPS
 - `!wdroz` – pobiera najnowszy kod z GitHuba (`aktualizuj.py`): sprawdzenie składni, kopia, restart w pm2, test działania i automatyczne cofnięcie; wynik trafia na Discorda
+- kanał z czatem AI: bot odpowiada tam na każdą wiadomość przez Claude (API Anthropic, `ANTHROPIC_API_KEY` w `.env`) i pamięta ostatnie wiadomości rozmowy; dzienne limity na osobę i na serwer (VIP i admini bez limitu), rozmowa z AI nie daje XP, odpowiedzi bez pingów, `!ai on|off|status` dla administracji
 - dane do mapy aktywności (wiadomości i minuty na voice w każdej godzinie, ostatnie 35 dni) dla strony
 
 **Moderacja i logi**
