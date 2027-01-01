@@ -57,7 +57,6 @@ It combines a leveling system, moderation, tickets, music and automatic notifica
 **Maintenance**
 - weekly zipped database backup sent to the server owner in a DM (`!kopia` sends one now) – a copy outside the VPS
 - `!wdroz` – pulls the latest code from GitHub (`aktualizuj.py`): syntax check, backup, restart via pm2, health check and automatic rollback; the result is posted on Discord
-- AI chat channel: the bot answers every message there with Claude (Anthropic API, `ANTHROPIC_API_KEY` in `.env`), remembering the last messages of the conversation; per-user and per-server daily limits (VIP and admins unlimited), no XP for AI chat, no mentions in replies, `!ai on|off|status` for admins
 - activity heatmap data (messages and voice minutes per hour, last 35 days) for the web panel
 
 **Moderation and logs**
