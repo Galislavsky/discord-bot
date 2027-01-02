@@ -626,44 +626,59 @@ async def sprawdz_youtube():
         nowe = [(v, t) for v, t in filmy if v not in widziane]
         if not nowe:
             return
+        if platforma_streamow() != "twitch" and not transmisje_wczytane:
+            return  # najpierw lista transmisji – inaczej zapis streamu mógłby pójść jako nowy film
 
         m["yt_widziane"] = ([v for v, _ in nowe] + widziane)[:50]
         zapisz_baze(dane)
 
         vid, tytul = nowe[0]
         # Transmisja też trafia na listę filmów – ogłaszamy ją tylko raz, jako stream
-        async with aiohttp.ClientSession() as session:
-            if vid in m.get("yt_transmisje", []) or await czy_transmisja(session, vid):
-                return
+        if vid in znane_transmisje or vid in m.get("yt_transmisje", []):
+            return
         await ogloszenie_film(kanal, f"https://www.youtube.com/watch?v={vid}", tytul)
     except Exception as e:
         print(f"[YouTube] Błąd: {e}")
 
 
+def lista_transmisji(kanal_id, ile=6):
+    """Zakładka „Na żywo” kanału przez yt-dlp (bez klucza API). Sama lista działa też z serwerów w centrach danych,
+    gdzie YouTube blokuje strony filmów. live_status: is_live / is_upcoming / was_live."""
+    opcje = {"quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": True, "playlistend": ile}
+    with yt_dlp.YoutubeDL(opcje) as y:
+        info = y.extract_info(f"https://www.youtube.com/channel/{kanal_id}/streams", download=False)
+    return [{"id": e.get("id"), "tytul": e.get("title") or "", "status": e.get("live_status")}
+            for e in (info or {}).get("entries") or [] if e.get("id")]
+
+
+znane_transmisje = set()  # ID transmisji z kanału – żeby zapis streamu nie poszedł jako „Nowy film”
+transmisje_wczytane = False
+
+
 @tasks.loop(minutes=2)
 async def sprawdz_youtube_live():
-    """Wykrywa transmisję na żywo na kanale YouTube (bez klucza API) i ogłasza ją jak stream z Twitcha."""
+    """Wykrywa transmisję na żywo na kanale YouTube i ogłasza ją jak stream z Twitcha."""
     if not YOUTUBE_CHANNEL_ID.startswith("UC") or platforma_streamow() == "twitch":
         stan_tworcy["youtube_live"] = {"live": False}
         return
-    kanal = kanal_ogloszen()
     try:
-        async with aiohttp.ClientSession() as session:
-            html = await strona_youtube(session, f"https://www.youtube.com/channel/{YOUTUBE_CHANNEL_ID}/live")
+        lista = await asyncio.to_thread(lista_transmisji, YOUTUBE_CHANNEL_ID)
     except Exception as e:
-        print(f"[YouTube live] Błąd: {e}")
+        print(f"[YouTube live] Błąd: {str(e)[:200]}")
         return
-    vid = wyciagnij(r'<link rel="canonical" href="https://www\.youtube\.com/watch\?v=([\w-]{11})"', html)
-    na_zywo = bool(vid) and '"isLiveNow":true' in html
-    if not na_zywo:
+    global transmisje_wczytane
+    znane_transmisje.update(x["id"] for x in lista)
+    transmisje_wczytane = True
+    if not stan_tworcy["youtube"]:
+        # Kanał bez zwykłych filmów – na stronie pokazujemy ostatnie transmisje
+        stan_tworcy["youtube"] = [{"id": x["id"], "tytul": x["tytul"], "data": ""}
+                                  for x in lista if x["status"] == "was_live"][:3]
+    teraz = next((x for x in lista if x["status"] == "is_live"), None)
+    if not teraz:
         stan_tworcy["youtube_live"] = {"live": False}
         return
-    tytul = wyciagnij(r'<meta name="title" content="([^"]*)"', html) or wyciagnij(r'<title>(.*?) - YouTube</title>', html)
-    if tytul:
-        from html import unescape
-        tytul = unescape(tytul)
+    vid, tytul = teraz["id"], teraz["tytul"]
     link = f"https://www.youtube.com/watch?v={vid}"
-    miniatura = f"https://i.ytimg.com/vi/{vid}/hqdefault_live.jpg"
     stan_tworcy["youtube_live"] = {"live": True, "id": vid, "tytul": tytul, "link": link,
                                    "miniatura": f"https://i.ytimg.com/vi/{vid}/mqdefault_live.jpg"}
     dane = wczytaj_baze()
@@ -674,8 +689,11 @@ async def sprawdz_youtube_live():
     transmisje.insert(0, vid)
     del transmisje[30:]
     zapisz_baze(dane)
+    print(f"[YouTube live] Start transmisji {vid}: {tytul}")
+    kanal = kanal_ogloszen()
     if kanal:
-        await ogloszenie_live(kanal, link, tytul, miniatura=miniatura, platforma="youtube")
+        await ogloszenie_live(kanal, link, tytul, miniatura=f"https://i.ytimg.com/vi/{vid}/hqdefault_live.jpg",
+                              platforma="youtube")
 
 
 @sprawdz_youtube_live.before_loop
